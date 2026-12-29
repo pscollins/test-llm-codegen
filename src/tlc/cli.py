@@ -7,7 +7,12 @@ import dataclasses
 import json
 import sys
 
+from pathlib import Path
+
+from tlc.agent.llm_client import create_llm_client
+from tlc.agent.runner import RunConfig, run_optimization_trajectory
 from tlc.backends.riscv_sim import sim_bench_so
+from tlc.backends.unified import BACKEND_REGISTRY
 from tlc.baselines import BASELINE_PRESETS, run_baselines
 from tlc.doctor import collect_doctor_report, format_doctor_report
 from tlc.harness_runner import bench_so, fuzz_so
@@ -20,6 +25,28 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     else:
         print(format_doctor_report(report))
     return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    client = create_llm_client(args.model)
+    cfg = RunConfig(
+        kernel=args.kernel,
+        frontend=args.frontend,
+        backend=args.backend,
+        model=args.model,
+        max_steps=args.steps,
+        seed=args.seed,
+        llvm_mode=args.llvm_mode,
+        temperature=args.temperature,
+        warmup=args.warmup,
+        trials=args.trials,
+        core_id=args.core if args.core >= 0 else None,
+        output_dir=Path(args.output_dir) if args.output_dir else None,
+        run_id=args.run_id,
+    )
+    summary = run_optimization_trajectory(cfg, client=client)
+    print(json.dumps(summary, indent=2))
+    return 0 if summary.get("pass_at_t") else 1
 
 
 def _cmd_baseline(args: argparse.Namespace) -> int:
@@ -178,6 +205,22 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--cold-cache", action="store_true")
     p_eval.add_argument("--roi", action="store_true")
     p_eval.set_defaults(func=_cmd_eval_so)
+
+    p_run = sub.add_parser("run", help="Run a single white-box LLM optimization trajectory")
+    p_run.add_argument("--kernel", default="gemm")
+    p_run.add_argument("--frontend", choices=["asm", "llvm_opt"], required=True)
+    p_run.add_argument("--backend", choices=sorted(BACKEND_REGISTRY.keys()), required=True)
+    p_run.add_argument("--model", required=True, help="Provider model spec, e.g. anthropic:claude-sonnet-4-5, openai:gpt-4.1, local:qwen, gemini:gemini-2.5-pro")
+    p_run.add_argument("--steps", type=int, default=15)
+    p_run.add_argument("--seed", type=int, default=42)
+    p_run.add_argument("--llvm-mode", choices=["interactive", "strict_pass_only"], default="interactive")
+    p_run.add_argument("--temperature", type=float, default=0.2)
+    p_run.add_argument("--warmup", type=int, default=5)
+    p_run.add_argument("--trials", type=int, default=31)
+    p_run.add_argument("--core", type=int, default=-1)
+    p_run.add_argument("--output-dir", default=None)
+    p_run.add_argument("--run-id", default=None)
+    p_run.set_defaults(func=_cmd_run)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
