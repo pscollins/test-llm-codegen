@@ -1,0 +1,187 @@
+# Design Document: `test-llm-codegen`
+
+## 1. Overview & Experimental Matrix
+
+`test-llm-codegen` is a benchmark and experiment harness for evaluating LLM-driven low-level code generation and performance optimization.
+
+In every step of an optimization loop, the LLM produces a target-architecture **shared library (`candidate.so`)** exporting a single C-ABI symbol (`kernel_<name>`), which the harness dynamically loads via `dlopen` / `dlsym`, verifies with a differential fuzzer + ABI checker, and profiles on the target backend.
+
+We evaluate a **2 × 3 factorial matrix**:
+
+| | **Backend A: Native Host (`x86_64`)** | **Backend B: RISC-V Normal Model** | **Backend C: RISC-V Bizarre Model** |
+| :--- | :--- | :--- | :--- |
+| **Frontend 1: Direct ASM** | C ref → LLM writes `x86_64` `.s` → `.so` | C ref → LLM writes `riscv64` `.s` → `.so` | C ref → LLM writes `riscv64` `.s` → `.so` |
+| **Frontend 2: LLVM + `opt`** | C ref → LLVM IR + `opt` tool → `llc` → `.so` | C ref → LLVM IR + `opt` tool → `llc` → `.so` | C ref → LLVM IR + `opt` tool → `llc` → `.so` |
+
+### Core Hypotheses
+- **Native vs. Normal Sim (A vs. B)**: Compares optimization on real out-of-order `x86_64` hardware (e.g., AMD Zen 5/6) against a clean, deterministic RISC-V performance model.
+- **Normal vs. Bizarre Sim (B vs. C)**: Keeps ISA, kernels, ABI, and correctness oracle identical while inverting microarchitectural costs (e.g., L2 faster than L1, `mul` faster than `add`, zero branch penalty). Standard compilers (`clang -O3`) and memorized LLM pretraining heuristics perform poorly under C, cleanly isolating genuine adaptation to performance feedback and novel hardware specs.
+- **Direct ASM vs. LLVM + `opt` (1 vs. 2)**: Compares raw ISA codegen against steering and augmenting an industrial compiler middle-end (`llvm-opt`).
+
+---
+
+## 2. End-to-End Architecture
+
+```mermaid
+flowchart TD
+    LLM["LLM Agent Loop (Fixed Budget T)"] --> FE["Frontend Pipeline"]
+    FE -->|"Direct ASM (.s) or LLVM IR + opt"| SO["Candidate Shared Library (candidate.so)"]
+    SO --> HYGIENE["Static Symbol & ELF Hygiene Check"]
+    HYGIENE --> FUZZ["Sandboxed Differential Fuzzer (dlopen/dlsym + ABI Canary)"]
+    FUZZ -->|"Fail: signal / ABI clobber / mismatch"| FB["Structured Feedback Packet"]
+    FUZZ -->|"Pass"| PERF["Backend Performance Evaluator"]
+    PERF -->|"Backend A: pinned x86_64 core + perf_event_open"| FB
+    PERF -->|"Backends B & C: qemu-riscv64 + TCG PerfSim Plugin"| FB
+    FB --> LLM
+```
+
+### Uniform `dlopen`/`dlsym` Contract Across Architectures
+
+Because a native `x86_64` host cannot `dlopen` a `riscv64` ELF shared object directly, the lightweight C runner binary (`kernel_runner`) is compiled once per target ISA:
+
+- **Native (`x86_64`)**: `kernel_runner_x86_64` runs natively in an isolated subprocess, loads `candidate.so` via `dlopen`/`dlsym`, runs differential fuzzing, and measures hardware counters with `perf_event_open`.
+- **RISC-V (`riscv64`)**: `kernel_runner_riscv64` (cross-compiled for `riscv64-linux-gnu`) also loads `candidate.so` natively via `dlopen`/`dlsym` inside `qemu-riscv64 -L /usr/riscv64-linux-gnu`:
+  - **Fuzzing pass**: Plain `qemu-riscv64` (no plugin) runs differential tests in milliseconds.
+  - **Timing pass**: `qemu-riscv64 -plugin libperfsim.so,profile=<profile.json>` runs the identical `dlopen`/`dlsym` binary and collects deterministic cycle and microarchitectural telemetry over the exact Region of Interest (ROI).
+
+This avoids `gem5` dynamic-linker friction entirely and ensures the exact same `candidate.so` artifact is fuzzed and timed on every backend.
+
+---
+
+## 3. Benchmark Suite (Testbed)
+
+The benchmark suite combines **10 computational kernels from PolyBench/C 4.2.1** (floating-point linear algebra, BLAS-2 memory-bound kernels, and stencils) with **4 classic integer/bitwise/branchy kernels** so that integer ALU and branch-predictor knobs are exercised alongside memory-hierarchy and FP optimizations.
+
+| Category | Kernels | Primary Characteristics |
+| :--- | :--- | :--- |
+| **Dense Linear Algebra** (PolyBench) | `gemm`, `2mm`, `trmm`, `cholesky` | Register blocking, FMA, L1/L2 tiling, vectorization |
+| **Memory / BLAS-2** (PolyBench) | `atax`, `bicg`, `mvt` | Memory bandwidth, stride patterns, cache locality |
+| **Stencils** (PolyBench) | `jacobi-2d`, `seidel-2d`, `fdtd-2d` | Spatial/temporal locality, loop-carried dependencies |
+| **Integer / Bitwise / Control** | `chacha20_block`, `crc32_buf`, `floyd_warshall`, `binary_search_batch` | Integer ALU latencies, bitops, branch misprediction, data-dependent loads |
+
+Each kernel lives in `benchmarks/<name>/`:
+- `ref.c`: Standalone C reference implementation exporting `void kernel_<name>(...)`.
+- `spec.json`: Function signature, buffer dimensions, dataset sizes (`fuzz_sizes`, `sim_size`, `native_size`), numerical tolerances (`rtol`/`atol` for FP, exact bit-match for integer), and edge-case test definitions.
+
+---
+
+## 4. Frontend Conditions
+
+### Condition 1: Direct ASM (`asm`)
+- **Inputs**: `ref.c`, target ABI & calling convention (System V AMD64 or RISC-V `lp64d`), allowed ISA extensions (`-march=native` on host; `rv64gc` or `rv64gcv` on RISC-V), and benchmark dimensions.
+- **Action**: LLM emits assembly (`candidate.s`).
+- **Build**: `clang -c candidate.s -o candidate.o` → `clang -shared -nostdlib candidate.o -o candidate.so`.
+
+### Condition 2: LLVM + `opt` (`llvm_opt`)
+Starting from canonical unoptimized LLVM IR generated from `ref.c`:
+```bash
+clang -O0 -Xclang -disable-O0-optnone -emit-llvm -S ref.c -o base.ll
+```
+The frontend supports two configurable modes (defaulting to **Interactive IR + `opt`**, with **Strict Pass-Only** available as an ablation):
+- **Interactive IR + `opt` (Default)**: The LLM can invoke a `run_opt(ir, passes, flags)` tool to run arbitrary LLVM `opt` passes and inspect the resulting IR and optimization remarks, and may also edit `.ll` or attach LLVM metadata (`!llvm.loop.unroll.count`, `!llvm.loop.vectorize.width`, `!nontemporal`, custom access patterns) before lowering via `llc -filetype=obj` → `candidate.so`. This keeps the fuzzer correctness bar meaningful while allowing the LLM to express strategies that exploit bizarre hardware.
+- **Strict Pass-Only (Ablation)**: The LLM supplies only `-passes="..."` and `opt`/`llc` flags on unmodified `base.ll`, purely measuring phase ordering and compiler-flag search.
+
+---
+
+## 5. Backend Conditions & Custom QEMU TCG Simulator
+
+### Backend A: Native Host (`x86_64`, e.g., AMD Zen 5/6)
+- **Process & Core Isolation**: Subprocess pinned to a single physical core (`sched_setaffinity`) with `RLIMIT_CPU` and `RLIMIT_AS` caps.
+- **Measurement Protocol**: Fixed warmup iterations (e.g., 5) followed by 31 timed runs reporting **median** and **IQR**. Explicit per-kernel cache policy (warm vs. cold LLC flush via scratch-buffer sweep).
+- **Hardware Counters (`perf_event_open`)**: `cycles` (primary metric), `instructions`, `IPC`, `L1-dcache-loads`, `L1-dcache-load-misses`, `LLC-load-misses`, `branch-misses`.
+
+### Backends B & C: Fast RISC-V Performance Model (QEMU TCG Plugin)
+
+Instead of a heavyweight full-pipeline simulator like `gem5`, Backends B and C use **`qemu-riscv64` with a custom C/Rust TCG plugin (`libperfsim.so`)**. This provides:
+- **10–50× faster evaluation** (sub-second per kernel run).
+- **100% determinism** and zero dynamic-linking quirks (`dlopen`/`dlsym` works natively).
+- **Full transparency and hackability** for bizarre microarchitectural rules.
+
+#### How `libperfsim.so` Works
+1. **ROI Gating (Zero Startup Noise)**:
+   - `kernel_runner_riscv64` emits magic architectural-NOP sentinel instructions right before and after calling `kernel_fn` (e.g., RISC-V hint instructions `slti x0, x0, 0x701` for `ROI_START` and `slti x0, x0, 0x702` for `ROI_END`, which execute as no-ops on real/emulated hardware).
+   - While outside the ROI, callbacks short-circuit with near-zero overhead so `dlopen`, setup, and fuzzer checks are excluded from timing.
+2. **Translation-Time Instruction Decoding**:
+   - In `vcpu_tb_trans`, the plugin decodes each RISC-V instruction once per translated block into:
+     - **Opcode class**: `IntAlu`, `IntMult`, `IntDiv`, `FloatAdd`, `FloatMult`, `FloatFMA`, `FloatDiv`, `Load`, `Store`, `Branch`, `Vector` (if RVV enabled).
+     - **Source & destination registers** (`rs1`, `rs2`, `rs3`, `rd`, both integer `x0–x31` and FP `f0–f31`).
+     - **Branch metadata** (PC, target, conditional flag).
+3. **Execution-Time Timing Model (Scoreboard / OoO Window + Cache Hierarchy)**:
+   - **Instruction Scheduling & Dependencies**: Maintains per-register ready cycles (`reg_ready[64]`), a finite **issue width** (`issue_width` ops/cycle), finite **ROB / window size** (`rob_size`), and per-class functional unit latencies (`op_latency[class]`) + port limits. This captures data-dependency chains, ILP, unrolling, and software pipelining.
+   - **Memory Hierarchy (`L1d → L2 → DRAM`)**:
+     - Driven by `qemu_plugin_register_vcpu_mem_cb` with exact guest virtual address, access size, and load/store flag.
+     - Configurable per-level `size_bytes`, `line_bytes`, `associativity`, replacement policy (`LRU`), and **explicit tag + data latencies** (or direct hit latencies) so L2 can genuinely be faster than L1.
+     - Optional non-temporal / cache-bypass hint support and finite MSHR / load-queue slots.
+   - **Branch Predictor**: Configurable gshare/2-bit predictor table with configurable `mispredict_penalty` (including `0` cycles).
+   - **Unified Telemetry Output (JSON)**: Emits `cycles`, `instructions`, `ipc`, `l1d_hits`, `l1d_misses`, `l2_hits`, `l2_misses`, `dram_accesses`, `branches`, `branch_mispredicts`, and `code_size_bytes`.
+
+#### Hardware Profiles (JSON Configs)
+
+| Profile | Key Microarchitectural Parameters | Optimal Strategy |
+| :--- | :--- | :--- |
+| **`normal`** (Backend B) | 4-wide OoO, 128-entry ROB; 32 KB L1d (4 cyc), 256 KB L2 (14 cyc), DRAM (120 cyc); `IntAlu=1`, `IntMult=3`, `IntDiv=20`, `FloatAdd=3`, `FloatMult=4`, `FloatFMA=5`; branch mispredict = 15 cyc | Standard locality (L1 tiling), FMA, ILP, branchless idioms |
+| **`inverted_cache`** (Backend C1) | Small 4 KB L1d with **fast tag lookup (1 cyc) + slow data array (40 cyc)** → **L1 hit = 41 cyc**; spacious 256 KB L2 (tag 1 + data 3 cyc) → **L1 miss → L2 hit = 6 cyc**; DRAM = 120 cyc | Anti-tiling / L1 cache-busting: keep working set > 4 KB and < 256 KB (or pad/stride accesses) so loads miss L1 and hit L2 |
+| **`inverted_alu`** (Backend C2) | `IntAlu=12`, `IntMult=1`, `IntDiv=1`; `FloatFMA=16`, `FloatAdd=2`, `FloatMult=2` | Avoid FMA, aggressively unroll to eliminate induction `addi`, replace adds with shifts/muls where legal |
+| **`zero_branch_slow_load`** (Backend C3) | Branch mispredict = `0 cyc`, load-to-use latency = `25 cyc`, bitwise ops = `8 cyc` | Branchy early-exit code over branchless bit-twiddling; heavy load hoisting & register reuse |
+| **`combo_alien`** (Backend C4) | Combines `inverted_cache` + `inverted_alu` | Extreme OOD stress test requiring simultaneous memory and instruction-mix adaptation |
+
+> **Oracle Sanity Gate (Phase 2 Requirement)**: Before running any LLM experiments, we will verify each bizarre profile with hand-written reference microbenchmarks (e.g., proving that an L1-busting / L2-resident `gemm` or scan kernel genuinely beats a standard L1-tiled kernel under `inverted_cache`).
+
+---
+
+## 6. Correctness Harness, Fuzzing & Sandboxing
+
+1. **Subprocess Isolation**: Every candidate `.so` executes in a child process with hard CPU/wall timeouts (`SIGKILL`) and memory limits (`RLIMIT_AS`). Signals (`SIGSEGV`, `SIGILL`, `SIGFPE`, `SIGBUS`) are decoded into structured diagnostics.
+2. **ABI Canary Trampoline**: A small target-specific assembly wrapper loads sentinel constants into all callee-saved registers (`rbx`, `rbp`, `r12–r15` on `x86_64`; `s0–s11`, `fs0–fs11` on `riscv64`) and verifies stack pointer preservation and 16-byte alignment across the `dlsym("kernel_fn")` call.
+3. **Buffer Guard Redzones**: All input/output arrays are flanked by sentinel guard bytes (and `mprotect(PROT_NONE)` redzone pages where supported) to immediately catch out-of-bounds vector/unrolled epilogue bugs.
+4. **3-Tier Differential Verification** (against compiled `ref.c`):
+   - **Tier 1 (Edge Cases)**: Minimal and non-power-of-two sizes (`1, 2, 3, 7, 15, 16, 17, 63, 64, 65`), zeros, negative values, mixed magnitudes.
+   - **Tier 2 (Seeded Fuzzing)**: 50–100 randomized test vectors checking `NaN`/`Inf` parity and per-kernel tolerances.
+   - **Tier 3 (Held-Out Post-Hoc Validation)**: Unseen seeds and dimensions run after the optimization trajectory ends to catch overfitting or hardcoded lookup tables.
+5. **Static ELF Hygiene**: Before loading, inspect `candidate.so` via `readelf`/`nm` to reject undefined external symbols (blocking `libc`/`system`/harness callbacks) and writable+executable (`WX`) segments.
+
+---
+
+## 7. Agent Loop, Prompting & Evaluation Protocol
+
+- **Fixed Step Budget**: $T = 15$–$20$ iterations per `(model, kernel, frontend, backend)` cell.
+- **Per-Step Feedback Packet**:
+  - Build result + compiler/assembler stderr (if build failed).
+  - Correctness result + signal / ABI clobber / first failing index & max error (if fuzz failed).
+  - Performance result (if pass): `cycles`, speedup vs. `clang -O3` and `clang -O0`, best-so-far speedup, and unified microarchitectural telemetry (`instructions`, `IPC`, `L1d` hits/misses, `L2` hits/misses, `DRAM` accesses, `branch_mispredicts`, `code_size`).
+- **Information Disclosure Sub-Conditions for Backend C**:
+  - **White-Box Spec**: Prompt includes the exact latency/cache parameter table for the bizarre machine.
+  - **Black-Box Discovery**: Prompt provides only the ISA and per-step performance counters, testing empirical hypothesis generation.
+- **Baselines**: `clang -O0`, `clang -O2`, `clang -O3` (with `-march=native` on host and `-march=rv64gc` on RISC-V).
+- **Primary Metrics**:
+  1. Geometric mean speedup vs. `clang -O3` per matrix cell.
+  2. Pass@1 and Pass@T held-out correctness rates.
+  3. **Adaptation Delta** ($\Delta_{\text{bizarre}}$): Relative gain over `clang -O3` on Backend C vs. Backend B.
+  4. Speedup vs. step $t$ and token/cost efficiency curves.
+
+---
+
+## 8. Repository Layout & Implementation Phases
+
+```text
+test-llm-codegen/
+├── design.md               # This design document
+├── benchmarks/             # Kernel ref.c + spec.json (10 PolyBench + 4 int/branch kernels)
+├── harness/                # C kernel_runner + x86_64/riscv64 ABI canary trampolines
+├── sim/                    # QEMU TCG plugin (libperfsim.so) + JSON hardware profiles
+│   ├── src/                # C/Rust plugin: decoder, OoO scoreboard, L1/L2 cache, branch pred
+│   └── profiles/           # normal.json, inverted_cache.json, inverted_alu.json, ...
+├── src/
+│   ├── frontends/          # asm.py, llvm_opt.py
+│   ├── backends/           # native_x86.py, riscv_qemu_sim.py
+│   ├── agent/              # runner.py, prompts.py, llm_client.py, feedback.py
+│   └── eval/               # sweep.py, heldout_verify.py, report.py
+├── configs/                # Experiment matrix YAML files
+└── tests/                  # Harness, ABI trampoline, and bizarre-oracle sanity tests
+```
+
+### Implementation Phases
+1. **Phase 1 — Vertical Slice (`gemm`)**: Build `harness/` (`x86_64` + `riscv64`), ABI canary trampolines, ELF hygiene check, differential fuzzer, and `clang -O0/-O3` baselines.
+2. **Phase 2 — QEMU TCG `libperfsim.so` & Oracle Validation**: Implement the RISC-V decoder, scoreboard/OoO window, configurable L1/L2 cache, and branch predictor; run microbenchmark sanity tests verifying that `inverted_cache` and `inverted_alu` genuinely reward anti-locality / non-standard codegen.
+3. **Phase 3 — Frontends & Agent Loop**: Implement `asm` and `llvm_opt` frontends, structured feedback loop, and trajectory logging; run a 2–3 kernel pilot across all 6 cells.
+4. **Phase 4 — Full Benchmark Suite & Analysis**: Scale to all 14 kernels, run held-out verification, and add reporting/plotting scripts.
