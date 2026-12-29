@@ -2,7 +2,7 @@
 
 ## 1. Overview & Experimental Matrix
 
-`test-llm-codegen` is a benchmark and experiment harness for evaluating LLM-driven low-level code generation and performance optimization.
+`test-llm-codegen` is a **self-contained, portable** benchmark and experiment package for evaluating LLM-driven low-level code generation and performance optimization. It is designed to be developed and unit-tested anywhere, then cloned and executed bare-metal on a Linux desktop (e.g., AMD Zen 5/6) for actual performance experiments with zero hardcoded machine paths or global system mutations.
 
 In every step of an optimization loop, the LLM produces a target-architecture **shared library (`candidate.so`)** exporting a single C-ABI symbol (`kernel_<name>`), which the harness dynamically loads via `dlopen` / `dlsym`, verifies with a differential fuzzer + ABI checker, and profiles on the target backend.
 
@@ -14,13 +14,39 @@ We evaluate a **2 × 3 factorial matrix**:
 | **Frontend 2: LLVM + `opt`** | C ref → LLVM IR + `opt` tool → `llc` → `.so` | C ref → LLVM IR + `opt` tool → `llc` → `.so` | C ref → LLVM IR + `opt` tool → `llc` → `.so` |
 
 ### Core Hypotheses
-- **Native vs. Normal Sim (A vs. B)**: Compares optimization on real out-of-order `x86_64` hardware (e.g., AMD Zen 5/6) against a clean, deterministic RISC-V performance model.
+- **Native vs. Normal Sim (A vs. B)**: Compares optimization on real out-of-order `x86_64` desktop hardware (e.g., AMD Zen 5/6) against a clean, deterministic RISC-V performance model.
 - **Normal vs. Bizarre Sim (B vs. C)**: Keeps ISA, kernels, ABI, and correctness oracle identical while inverting microarchitectural costs (e.g., L2 faster than L1, `mul` faster than `add`, zero branch penalty). Standard compilers (`clang -O3`) and memorized LLM pretraining heuristics perform poorly under C, cleanly isolating genuine adaptation to performance feedback and novel hardware specs.
 - **Direct ASM vs. LLVM + `opt` (1 vs. 2)**: Compares raw ISA codegen against steering and augmenting an industrial compiler middle-end (`llvm-opt`).
 
 ---
 
-## 2. End-to-End Architecture
+## 2. Self-Contained Desktop Packaging & Portability
+
+Because real performance experiments will run on a user's Linux desktop rather than a fixed cloud VM, the repository is structured as a standalone, reproducible package:
+
+### Zero Global State & One-Command Bootstrap
+- **Python package (`pyproject.toml` + `uv.lock`)**: Exposes a single CLI entry point (`tlc` / `uv run tlc`) with all Python dependencies locked and isolated in `.venv/`.
+- **Repo-local toolchain (`.toolchain/`)**: `./scripts/setup.sh` builds all native artifacts locally inside the repository without modifying `/usr/local` or relying on distro-specific QEMU build flags:
+  1. Compiles `kernel_runner_x86_64` (native) and `kernel_runner_riscv64` (cross-compiled) into `.toolchain/bin/`.
+  2. Downloads a pinned QEMU source tarball into `.toolchain/src/` and builds a minimal `riscv64-linux-user` binary with `--enable-plugins` into `.toolchain/bin/qemu-riscv64` (~2 min one-time build, avoiding the common distro issue where packaged `qemu-user` disables TCG plugins).
+  3. Builds the custom TCG timing simulator plugin into `.toolchain/lib/libperfsim.so`.
+  4. *(Optional pure-Rust fallback)*: If avoiding even a one-time QEMU build is ever preferred, the simulator interface behind `src/backends/riscv_sim.py` is decoupled so a self-contained Rust RV64GC ELF loader + timing interpreter could be swapped in without changing any harness, frontend, or agent code.
+- **Minimal desktop prerequisites**: `clang`/`llvm` (`opt`, `llc`, `lld`), `python3` + `uv`, `gcc-riscv64-linux-gnu` (for `kernel_runner_riscv64` sysroot), and standard C build tools (`make`, `ninja`, `meson`, `pkg-config`, `glib2-dev`) for the one-time QEMU build.
+- **Portable run bundles**: Every experiment writes all configs, compiled `.s`/`.ll`/`.so` artifacts, trajectories, and host provenance (`metadata.json` capturing CPU model, ISA flags, kernel version, LLVM version, CPU governor, and git commit SHA) into a self-contained directory `runs/<run_id>/`.
+
+### Desktop Preflight Command (`tlc doctor`)
+Before running experiments on the desktop, `tlc doctor` inspects the local machine and reports readiness:
+- **Host CPU & Compiler**: Auto-detects CPU model, physical core topology (avoiding Core 0 and SMT siblings for pinning), supported ISA extensions (`AVX2`, `AVX-512`, etc. via `-march=native` — nothing hardcoded), and verifies `clang` / `opt` / `llc` versions.
+- **Hardware Counter Permissions**: Tests `perf_event_open` directly. If blocked by `kernel.perf_event_paranoid`, prints the exact `sysctl` command to enable hardware PMU counters (and supports an explicit fallback to `rdtscp` + `CLOCK_MONOTONIC_RAW` with a visible warning).
+- **Noise Controls**: Reports current CPU frequency governor (`performance` vs. `powersave`) and boost status so desktop runs can be kept low-variance.
+- **RISC-V Simulator Check**: Verifies `.toolchain/bin/qemu-riscv64` loads `.toolchain/lib/libperfsim.so` and passes a smoke timing run.
+
+### Model Provider Independence
+- Configured purely via environment variables (or a gitignored `.env` file) and CLI flags: supports Anthropic, OpenAI, Google Gemini, and local OpenAI-compatible servers (`vLLM`, `llama.cpp`, `Ollama`) running on the desktop.
+
+---
+
+## 3. End-to-End Architecture
 
 ```mermaid
 flowchart TD
@@ -30,8 +56,8 @@ flowchart TD
     HYGIENE --> FUZZ["Sandboxed Differential Fuzzer (dlopen/dlsym + ABI Canary)"]
     FUZZ -->|"Fail: signal / ABI clobber / mismatch"| FB["Structured Feedback Packet"]
     FUZZ -->|"Pass"| PERF["Backend Performance Evaluator"]
-    PERF -->|"Backend A: pinned x86_64 core + perf_event_open"| FB
-    PERF -->|"Backends B & C: qemu-riscv64 + TCG PerfSim Plugin"| FB
+    PERF -->|"Backend A: pinned desktop x86_64 core + perf_event_open"| FB
+    PERF -->|"Backends B & C: .toolchain/qemu-riscv64 + libperfsim.so"| FB
     FB --> LLM
 ```
 
@@ -39,18 +65,18 @@ flowchart TD
 
 Because a native `x86_64` host cannot `dlopen` a `riscv64` ELF shared object directly, the lightweight C runner binary (`kernel_runner`) is compiled once per target ISA:
 
-- **Native (`x86_64`)**: `kernel_runner_x86_64` runs natively in an isolated subprocess, loads `candidate.so` via `dlopen`/`dlsym`, runs differential fuzzing, and measures hardware counters with `perf_event_open`.
-- **RISC-V (`riscv64`)**: `kernel_runner_riscv64` (cross-compiled for `riscv64-linux-gnu`) also loads `candidate.so` natively via `dlopen`/`dlsym` inside `qemu-riscv64 -L /usr/riscv64-linux-gnu`:
+- **Native (`x86_64`)**: `.toolchain/bin/kernel_runner_x86_64` runs bare-metal on the desktop in an isolated subprocess, loads `candidate.so` via `dlopen`/`dlsym`, runs differential fuzzing, and measures hardware counters with `perf_event_open`.
+- **RISC-V (`riscv64`)**: `.toolchain/bin/kernel_runner_riscv64` also loads `candidate.so` natively via `dlopen`/`dlsym` inside `.toolchain/bin/qemu-riscv64 -L <riscv64-sysroot>`:
   - **Fuzzing pass**: Plain `qemu-riscv64` (no plugin) runs differential tests in milliseconds.
-  - **Timing pass**: `qemu-riscv64 -plugin libperfsim.so,profile=<profile.json>` runs the identical `dlopen`/`dlsym` binary and collects deterministic cycle and microarchitectural telemetry over the exact Region of Interest (ROI).
+  - **Timing pass**: `qemu-riscv64 -plugin .toolchain/lib/libperfsim.so,profile=<profile.json>` runs the identical `dlopen`/`dlsym` binary and collects deterministic cycle and microarchitectural telemetry over the exact Region of Interest (ROI).
 
-This avoids `gem5` dynamic-linker friction entirely and ensures the exact same `candidate.so` artifact is fuzzed and timed on every backend.
+This guarantees the exact same `candidate.so` artifact is fuzzed and timed across all backends.
 
 ---
 
-## 3. Benchmark Suite (Testbed)
+## 4. Benchmark Suite (Testbed)
 
-The benchmark suite combines **10 computational kernels from PolyBench/C 4.2.1** (floating-point linear algebra, BLAS-2 memory-bound kernels, and stencils) with **4 classic integer/bitwise/branchy kernels** so that integer ALU and branch-predictor knobs are exercised alongside memory-hierarchy and FP optimizations.
+The benchmark suite combines **10 computational kernels from PolyBench/C 4.2.1** (floating-point linear algebra, BLAS-2 memory-bound kernels, and stencils) with **4 classic integer/bitwise/branchy kernels** so that integer ALU and branch-predictor knobs are exercised alongside memory-hierarchy and FP optimizations. All kernel sources are vendored directly in `benchmarks/` (no external downloads at runtime).
 
 | Category | Kernels | Primary Characteristics |
 | :--- | :--- | :--- |
@@ -65,10 +91,10 @@ Each kernel lives in `benchmarks/<name>/`:
 
 ---
 
-## 4. Frontend Conditions
+## 5. Frontend Conditions
 
 ### Condition 1: Direct ASM (`asm`)
-- **Inputs**: `ref.c`, target ABI & calling convention (System V AMD64 or RISC-V `lp64d`), allowed ISA extensions (`-march=native` on host; `rv64gc` or `rv64gcv` on RISC-V), and benchmark dimensions.
+- **Inputs**: `ref.c`, target ABI & calling convention (System V AMD64 or RISC-V `lp64d`), auto-detected host ISA extensions (`-march=native` description on Backend A; `rv64gc` or `rv64gcv` on Backends B/C), and benchmark dimensions.
 - **Action**: LLM emits assembly (`candidate.s`).
 - **Build**: `clang -c candidate.s -o candidate.o` → `clang -shared -nostdlib candidate.o -o candidate.so`.
 
@@ -83,18 +109,19 @@ The frontend supports two configurable modes (defaulting to **Interactive IR + `
 
 ---
 
-## 5. Backend Conditions & Custom QEMU TCG Simulator
+## 6. Backend Conditions & Custom QEMU TCG Simulator
 
-### Backend A: Native Host (`x86_64`, e.g., AMD Zen 5/6)
-- **Process & Core Isolation**: Subprocess pinned to a single physical core (`sched_setaffinity`) with `RLIMIT_CPU` and `RLIMIT_AS` caps.
-- **Measurement Protocol**: Fixed warmup iterations (e.g., 5) followed by 31 timed runs reporting **median** and **IQR**. Explicit per-kernel cache policy (warm vs. cold LLC flush via scratch-buffer sweep).
-- **Hardware Counters (`perf_event_open`)**: `cycles` (primary metric), `instructions`, `IPC`, `L1-dcache-loads`, `L1-dcache-load-misses`, `LLC-load-misses`, `branch-misses`.
+### Backend A: Native Desktop Host (`x86_64`, e.g., AMD Zen 5/6)
+- **Process & Core Isolation**: Subprocess pinned to a user-configurable (or auto-selected non-zero) physical core (`sched_setaffinity`) with `RLIMIT_CPU` and `RLIMIT_AS` caps; runs bare-metal on the desktop (never inside a container).
+- **Dynamic Target Detection**: Compiles baselines with `-march=native` and inspects the host CPU dynamically so the same code works on Zen 5, Zen 6, or any Linux `x86_64` workstation.
+- **Measurement Protocol**: Fixed warmup iterations (e.g., 5) followed by 31 timed runs reporting **median**, **IQR**, and **p10**. Explicit per-kernel cache policy (warm vs. cold LLC flush via scratch-buffer sweep).
+- **Hardware Counters (`perf_event_open`)**: `cycles` (primary metric), `instructions`, `IPC`, `L1-dcache-loads`, `L1-dcache-load-misses`, `LLC-load-misses`, `branch-misses` (with graceful `rdtscp` fallback if PMU access is restricted).
 
 ### Backends B & C: Fast RISC-V Performance Model (QEMU TCG Plugin)
 
-Instead of a heavyweight full-pipeline simulator like `gem5`, Backends B and C use **`qemu-riscv64` with a custom C/Rust TCG plugin (`libperfsim.so`)**. This provides:
-- **10–50× faster evaluation** (sub-second per kernel run).
-- **100% determinism** and zero dynamic-linking quirks (`dlopen`/`dlsym` works natively).
+Backends B and C use our repo-local `qemu-riscv64` with a custom C/Rust TCG plugin (`libperfsim.so`). This provides:
+- **10–50× faster evaluation** than `gem5` (sub-second per kernel run).
+- **100% determinism** (identical cycle counts on every desktop and CI machine) and native `dlopen`/`dlsym`.
 - **Full transparency and hackability** for bizarre microarchitectural rules.
 
 #### How `libperfsim.so` Works
@@ -110,7 +137,7 @@ Instead of a heavyweight full-pipeline simulator like `gem5`, Backends B and C u
    - **Instruction Scheduling & Dependencies**: Maintains per-register ready cycles (`reg_ready[64]`), a finite **issue width** (`issue_width` ops/cycle), finite **ROB / window size** (`rob_size`), and per-class functional unit latencies (`op_latency[class]`) + port limits. This captures data-dependency chains, ILP, unrolling, and software pipelining.
    - **Memory Hierarchy (`L1d → L2 → DRAM`)**:
      - Driven by `qemu_plugin_register_vcpu_mem_cb` with exact guest virtual address, access size, and load/store flag.
-     - Configurable per-level `size_bytes`, `line_bytes`, `associativity`, replacement policy (`LRU`), and **explicit tag + data latencies** (or direct hit latencies) so L2 can genuinely be faster than L1.
+     - Configurable per-level `size_bytes`, `line_bytes`, `associativity`, replacement policy (`LRU`), and **explicit tag + data latencies** so L2 can genuinely be faster than L1.
      - Optional non-temporal / cache-bypass hint support and finite MSHR / load-queue slots.
    - **Branch Predictor**: Configurable gshare/2-bit predictor table with configurable `mispredict_penalty` (including `0` cycles).
    - **Unified Telemetry Output (JSON)**: Emits `cycles`, `instructions`, `ipc`, `l1d_hits`, `l1d_misses`, `l2_hits`, `l2_misses`, `dram_accesses`, `branches`, `branch_mispredicts`, and `code_size_bytes`.
@@ -129,7 +156,7 @@ Instead of a heavyweight full-pipeline simulator like `gem5`, Backends B and C u
 
 ---
 
-## 6. Correctness Harness, Fuzzing & Sandboxing
+## 7. Correctness Harness, Fuzzing & Sandboxing
 
 1. **Subprocess Isolation**: Every candidate `.so` executes in a child process with hard CPU/wall timeouts (`SIGKILL`) and memory limits (`RLIMIT_AS`). Signals (`SIGSEGV`, `SIGILL`, `SIGFPE`, `SIGBUS`) are decoded into structured diagnostics.
 2. **ABI Canary Trampoline**: A small target-specific assembly wrapper loads sentinel constants into all callee-saved registers (`rbx`, `rbp`, `r12–r15` on `x86_64`; `s0–s11`, `fs0–fs11` on `riscv64`) and verifies stack pointer preservation and 16-byte alignment across the `dlsym("kernel_fn")` call.
@@ -142,7 +169,7 @@ Instead of a heavyweight full-pipeline simulator like `gem5`, Backends B and C u
 
 ---
 
-## 7. Agent Loop, Prompting & Evaluation Protocol
+## 8. Agent Loop, Prompting & Evaluation Protocol
 
 - **Fixed Step Budget**: $T = 15$–$20$ iterations per `(model, kernel, frontend, backend)` cell.
 - **Per-Step Feedback Packet**:
@@ -161,27 +188,34 @@ Instead of a heavyweight full-pipeline simulator like `gem5`, Backends B and C u
 
 ---
 
-## 8. Repository Layout & Implementation Phases
+## 9. Repository Layout & Implementation Phases
 
 ```text
 test-llm-codegen/
 ├── design.md               # This design document
-├── benchmarks/             # Kernel ref.c + spec.json (10 PolyBench + 4 int/branch kernels)
+├── pyproject.toml          # Self-contained Python package + `tlc` CLI entry point
+├── uv.lock                 # Reproducible Python dependency lockfile
+├── scripts/
+│   └── setup.sh            # One-command repo-local bootstrap (.toolchain/ + harnesses + sim)
+├── benchmarks/             # Vendored kernel ref.c + spec.json (10 PolyBench + 4 int/branch)
 ├── harness/                # C kernel_runner + x86_64/riscv64 ABI canary trampolines
 ├── sim/                    # QEMU TCG plugin (libperfsim.so) + JSON hardware profiles
 │   ├── src/                # C/Rust plugin: decoder, OoO scoreboard, L1/L2 cache, branch pred
 │   └── profiles/           # normal.json, inverted_cache.json, inverted_alu.json, ...
-├── src/
+├── src/tlc/
+│   ├── cli.py              # `tlc doctor`, `tlc baseline`, `tlc run`, `tlc report`
 │   ├── frontends/          # asm.py, llvm_opt.py
-│   ├── backends/           # native_x86.py, riscv_qemu_sim.py
+│   ├── backends/           # native_x86.py, riscv_sim.py
 │   ├── agent/              # runner.py, prompts.py, llm_client.py, feedback.py
 │   └── eval/               # sweep.py, heldout_verify.py, report.py
 ├── configs/                # Experiment matrix YAML files
-└── tests/                  # Harness, ABI trampoline, and bizarre-oracle sanity tests
+├── tests/                  # Harness, ABI trampoline, and bizarre-oracle sanity tests
+├── .toolchain/             # (gitignored) Repo-local qemu-riscv64, libperfsim.so, runners
+└── runs/                   # (gitignored) Self-contained experiment outputs + metadata.json
 ```
 
-### Implementation Phases
-1. **Phase 1 — Vertical Slice (`gemm`)**: Build `harness/` (`x86_64` + `riscv64`), ABI canary trampolines, ELF hygiene check, differential fuzzer, and `clang -O0/-O3` baselines.
-2. **Phase 2 — QEMU TCG `libperfsim.so` & Oracle Validation**: Implement the RISC-V decoder, scoreboard/OoO window, configurable L1/L2 cache, and branch predictor; run microbenchmark sanity tests verifying that `inverted_cache` and `inverted_alu` genuinely reward anti-locality / non-standard codegen.
-3. **Phase 3 — Frontends & Agent Loop**: Implement `asm` and `llvm_opt` frontends, structured feedback loop, and trajectory logging; run a 2–3 kernel pilot across all 6 cells.
-4. **Phase 4 — Full Benchmark Suite & Analysis**: Scale to all 14 kernels, run held-out verification, and add reporting/plotting scripts.
+### Implementation Phases (Develop & Verify Here → Run Bare-Metal on Desktop)
+1. **Phase 1 — Self-Contained Scaffold & `gemm` Vertical Slice**: Set up `pyproject.toml`, `scripts/setup.sh`, `tlc doctor`, `harness/` (`x86_64` + `riscv64`), ABI canary trampolines, ELF hygiene check, differential fuzzer, and `clang -O0/-O3` baselines.
+2. **Phase 2 — Repo-Local QEMU TCG `libperfsim.so` & Oracle Validation**: Add the pinned `.toolchain/bin/qemu-riscv64` bootstrap and build `libperfsim.so` (RISC-V decoder, scoreboard/OoO window, configurable L1/L2 cache, branch predictor); verify with microbenchmark sanity tests that `inverted_cache` and `inverted_alu` genuinely reward anti-locality / non-standard codegen.
+3. **Phase 3 — Frontends & Agent Loop**: Implement `asm` and `llvm_opt` frontends, structured feedback loop, `.env` multi-provider LLM client, and self-contained `runs/<run_id>/` logging; smoke-test across all 6 cells.
+4. **Phase 4 — Full Benchmark Suite & Desktop Handoff**: Vendor all 14 kernels, add held-out verification and reporting/plotting (`tlc report`), and verify clean clone → `./scripts/setup.sh` → `tlc doctor` → `tlc baseline` portability for bare-metal desktop runs.
