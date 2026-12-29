@@ -10,18 +10,14 @@ typedef struct {
 } abi_call_args_t;
 
 typedef struct {
-    uint32_t clobber_mask;
-    uint32_t sp_corrupted;
+    uint32_t clobber_mask;      /* bit i set if callee-saved reg i was clobbered */
+    uint32_t sp_corrupted;      /* 1 if rsp/sp changed across call */
+    uint32_t stack_canary_bad;  /* 1 if caller-frame stack canary was clobbered */
+    uint32_t flags_or_fp_bad;   /* x86_64: bit0=DF!=0, bit1=MXCSR ctrl changed; riscv64: bit0=frm changed */
 } abi_check_result_t;
 
-/*
- * Invokes args->fn with up to 6 integer/pointer arguments and 4 double arguments
- * while filling all callee-saved registers with sentinel canaries and checking
- * register + stack pointer preservation on return.
- */
 void abi_invoke_checked(const abi_call_args_t *args, abi_check_result_t *res);
 
-/* Returns human-readable register name for bit index in clobber_mask, or NULL. */
 const char *abi_reg_name(int bit_index);
 int abi_reg_count(void);
 

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -13,12 +13,16 @@ from typing import Any
 from tlc.paths import (
     find_clang,
     find_llc,
+    find_lld,
+    find_llvm_objdump,
+    find_llvm_readelf,
     find_opt,
     find_qemu_riscv64,
     find_repo_root,
     find_riscv_gcc,
     find_riscv_sysroot,
     harness_binary,
+    oracle_binary,
 )
 
 
@@ -38,6 +42,26 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
+def _detect_caches() -> list[dict[str, str]]:
+    caches: list[dict[str, str]] = []
+    base = Path("/sys/devices/system/cpu/cpu0/cache")
+    if not base.is_dir():
+        return caches
+    for idx in sorted(base.glob("index[0-9]*"), key=lambda p: int(p.name[5:])):
+        level = _read_text(idx / "level")
+        ctype = _read_text(idx / "type")
+        size = _read_text(idx / "size")
+        line = _read_text(idx / "coherency_line_size")
+        if level and ctype and size:
+            caches.append({
+                "level": f"L{level}",
+                "type": ctype,
+                "size": size,
+                "line_size": f"{line}B" if line else "unknown",
+            })
+    return caches
+
+
 def _detect_cpu_info() -> dict[str, Any]:
     info: dict[str, Any] = {
         "machine": platform.machine(),
@@ -46,6 +70,7 @@ def _detect_cpu_info() -> dict[str, Any]:
         "logical_cpus": os.cpu_count() or 1,
         "physical_cores": [],
         "recommended_pin_core": 0,
+        "caches": _detect_caches(),
         "isa_highlights": [],
     }
     cpuinfo = _read_text(Path("/proc/cpuinfo")) or ""
@@ -63,7 +88,6 @@ def _detect_cpu_info() -> dict[str, Any]:
         ]
         info["isa_highlights"] = [f for f in interesting if f in flags]
 
-    # Discover one representative logical CPU per physical core (avoiding SMT siblings)
     seen_cores: set[tuple[str, str]] = set()
     phys_cpus: list[int] = []
     cpu_base = Path("/sys/devices/system/cpu")
@@ -82,19 +106,46 @@ def _detect_cpu_info() -> dict[str, Any]:
     return info
 
 
-def _detect_perf_status() -> dict[str, Any]:
+def _probe_live_pmu(x86_runner: Path) -> dict[str, Any] | None:
+    if not x86_runner.is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [str(x86_runner), "--mode", "probe-pmu"],
+            capture_output=True,
+            text=True,
+            env={},
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        pass
+    return None
+
+
+def _detect_perf_status(x86_runner: Path) -> dict[str, Any]:
     paranoid_str = _read_text(Path("/proc/sys/kernel/perf_event_paranoid"))
     paranoid = int(paranoid_str) if paranoid_str and paranoid_str.lstrip("-").isdigit() else None
     gov = _read_text(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"))
     amd_boost = _read_text(Path("/sys/devices/system/cpu/cpufreq/boost"))
     intel_no_turbo = _read_text(Path("/sys/devices/system/cpu/intel_pstate/no_turbo"))
+    pmu_probe = _probe_live_pmu(x86_runner)
+
+    pmu_ready = bool(pmu_probe and pmu_probe.get("has_pmu") and not pmu_probe.get("multiplexed"))
 
     advice: list[str] = []
-    if paranoid is not None and paranoid > 1:
+    if pmu_probe is not None and not pmu_probe.get("has_pmu"):
         advice.append(
-            f"perf_event_paranoid={paranoid} restricts hardware PMU counters; "
+            f"perf_event_open denied (perf_event_paranoid={paranoid}); "
             "run 'sudo sysctl -w kernel.perf_event_paranoid=1' on your desktop "
             "(fallback rdtscp timer still works)."
+        )
+    elif pmu_probe is not None and pmu_probe.get("multiplexed"):
+        advice.append(
+            "4-counter PMU group experienced kernel multiplexing (time_enabled != time_running); "
+            "check competing perf users or BIOS NMI watchdog."
         )
     if gov and gov != "performance":
         advice.append(
@@ -102,7 +153,8 @@ def _detect_perf_status() -> dict[str, Any]:
         )
     return {
         "perf_event_paranoid": paranoid,
-        "pmu_likely_available": (paranoid is not None and paranoid <= 1),
+        "pmu_probe": pmu_probe,
+        "pmu_non_multiplexed_ready": pmu_ready,
         "cpu_governor": gov,
         "amd_boost": amd_boost,
         "intel_no_turbo": intel_no_turbo,
@@ -115,10 +167,12 @@ def collect_doctor_report(root: Path | None = None) -> dict[str, Any]:
     clang = find_clang()
     opt = find_opt()
     llc = find_llc()
+    lld = find_lld()
     rv_gcc = find_riscv_gcc()
     qemu = find_qemu_riscv64(root=repo_root)
     sysroot = find_riscv_sysroot()
-    readelf = shutil.which("readelf")
+    readelf = find_llvm_readelf()
+    objdump = find_llvm_objdump()
 
     qemu_plugins = False
     if qemu:
@@ -127,18 +181,21 @@ def collect_doctor_report(root: Path | None = None) -> dict[str, Any]:
 
     x86_runner = harness_binary("x86_64", root=repo_root)
     rv_runner = harness_binary("riscv64", root=repo_root)
+    oracle = oracle_binary(root=repo_root)
 
     return {
         "repo_root": str(repo_root),
         "cpu": _detect_cpu_info(),
-        "perf": _detect_perf_status(),
+        "perf": _detect_perf_status(x86_runner),
         "tools": {
             "clang": {"path": clang, "version": _cmd_first_line([clang, "--version"]) if clang else None},
             "opt": {"path": opt, "version": _cmd_first_line([opt, "--version"]) if opt else None},
             "llc": {"path": llc, "version": _cmd_first_line([llc, "--version"]) if llc else None},
+            "ld_lld": {"path": lld, "version": _cmd_first_line([lld, "--version"]) if lld else None},
+            "llvm_readelf": {"path": readelf},
+            "llvm_objdump": {"path": objdump},
             "riscv64_gcc": {"path": rv_gcc, "version": _cmd_first_line([rv_gcc, "--version"]) if rv_gcc else None},
             "riscv64_sysroot": sysroot,
-            "readelf": {"path": readelf},
             "qemu_riscv64": {
                 "path": qemu,
                 "version": _cmd_first_line([qemu, "--version"]) if qemu else None,
@@ -148,6 +205,7 @@ def collect_doctor_report(root: Path | None = None) -> dict[str, Any]:
         "harness": {
             "kernel_runner_x86_64": {"path": str(x86_runner), "exists": x86_runner.is_file()},
             "kernel_runner_riscv64": {"path": str(rv_runner), "exists": rv_runner.is_file()},
+            "ref_oracle_x86_64": {"path": str(oracle), "exists": oracle.is_file()},
         },
     }
 
@@ -158,36 +216,44 @@ def format_doctor_report(report: dict[str, Any]) -> str:
     tools = report["tools"]
     harness = report["harness"]
 
+    cache_str = ", ".join(f"{c['level']} {c['type']}={c['size']}" for c in cpu.get("caches", [])) or "unknown"
+    pmu = perf.get("pmu_probe") or {}
+    pmu_summary = (
+        f"open={pmu.get('has_pmu')}, members={pmu.get('num_members')}/4, multiplexed={pmu.get('multiplexed')}"
+        if pmu else "not probed"
+    )
+
     lines = [
         "=== test-llm-codegen (tlc doctor) ===",
         f"Repo root          : {report['repo_root']}",
         f"Host CPU           : {cpu['model_name']} ({cpu['machine']}, kernel {cpu['kernel']})",
         f"Physical cores     : {len(cpu['physical_cores'])} (recommended pin core: {cpu['recommended_pin_core']})",
+        f"Cache hierarchy    : {cache_str}",
         f"ISA highlights     : {', '.join(cpu['isa_highlights']) or 'none detected'}",
-        f"perf_event_paranoid: {perf['perf_event_paranoid']} (PMU ready: {perf['pmu_likely_available']})",
+        f"perf_event_paranoid: {perf['perf_event_paranoid']} | 4-PMC probe: {pmu_summary}",
         f"CPU governor       : {perf['cpu_governor'] or 'n/a'}",
         "",
         "Toolchain:",
     ]
-    for name in ("clang", "opt", "llc", "riscv64_gcc", "readelf"):
+    for name in ("clang", "opt", "llc", "ld_lld", "llvm_readelf", "llvm_objdump", "riscv64_gcc"):
         entry = tools[name]
         status = "OK" if entry.get("path") else "MISSING"
         ver = f" ({entry['version']})" if entry.get("version") else ""
-        lines.append(f"  [{status:7s}] {name:12s}: {entry.get('path') or '-'}{ver}")
+        lines.append(f"  [{status:7s}] {name:13s}: {entry.get('path') or '-'}{ver}")
 
     q = tools["qemu_riscv64"]
     q_status = "OK" if q.get("path") else "MISSING"
     lines.append(
-        f"  [{q_status:7s}] {'qemu_riscv64':12s}: {q.get('path') or '-'} "
+        f"  [{q_status:7s}] {'qemu_riscv64':13s}: {q.get('path') or '-'} "
         f"(TCG plugins: {q.get('tcg_plugins_enabled')})"
     )
-    lines.append(f"  [{'OK' if tools['riscv64_sysroot'] else 'MISSING':7s}] {'rv64_sysroot':12s}: {tools['riscv64_sysroot'] or '-'}")
+    lines.append(f"  [{'OK' if tools['riscv64_sysroot'] else 'MISSING':7s}] {'rv64_sysroot':13s}: {tools['riscv64_sysroot'] or '-'}")
 
     lines.append("")
-    lines.append("Harness Binaries:")
+    lines.append("Harness & Oracle Binaries:")
     for name, entry in harness.items():
         st = "OK" if entry["exists"] else "MISSING"
-        lines.append(f"  [{st:7s}] {name}: {entry['path']}")
+        lines.append(f"  [{st:7s}] {name:22s}: {entry['path']}")
 
     if perf["advice"]:
         lines.append("")
@@ -200,7 +266,7 @@ def format_doctor_report(report: dict[str, Any]) -> str:
         lines.append("Simulator Note (Phase 2):")
         lines.append(
             "  - System qemu-riscv64 lacks TCG plugin support; Phase 2's setup will build a "
-            "repo-local qemu-riscv64 --enable-plugins into .toolchain/bin/."
+            "SHA256-pinned qemu-riscv64 --enable-plugins into .toolchain/bin/."
         )
 
     return "\n".join(lines)

@@ -37,6 +37,10 @@ def harness_binary(arch: str, root: Path | None = None) -> Path:
     return toolchain_dir(root) / "bin" / f"kernel_runner_{arch}"
 
 
+def oracle_binary(root: Path | None = None) -> Path:
+    return toolchain_dir(root) / "bin" / "ref_oracle_x86_64"
+
+
 def find_tool(names: list[str], prefer_toolchain: bool = True, root: Path | None = None) -> str | None:
     """Find the first available executable among candidate names."""
     if prefer_toolchain:
@@ -53,15 +57,34 @@ def find_tool(names: list[str], prefer_toolchain: bool = True, root: Path | None
 
 
 def find_clang() -> str | None:
-    return find_tool(["clang", "clang-20", "clang-19", "clang-18", "clang-17"], prefer_toolchain=False)
+    return find_tool(["clang", "clang-21", "clang-20", "clang-19", "clang-18", "clang-17"], prefer_toolchain=False)
 
 
 def find_opt() -> str | None:
-    return find_tool(["opt", "opt-20", "opt-19", "opt-18", "opt-17"], prefer_toolchain=False)
+    return find_tool(["opt", "opt-21", "opt-20", "opt-19", "opt-18", "opt-17"], prefer_toolchain=False)
 
 
 def find_llc() -> str | None:
-    return find_tool(["llc", "llc-20", "llc-19", "llc-18", "llc-17"], prefer_toolchain=False)
+    return find_tool(["llc", "llc-21", "llc-20", "llc-19", "llc-18", "llc-17"], prefer_toolchain=False)
+
+
+def find_lld() -> str | None:
+    return find_tool(["ld.lld", "ld.lld-21", "ld.lld-20", "ld.lld-19", "ld.lld-18", "ld.lld-17"], prefer_toolchain=False)
+
+
+def find_llvm_readelf() -> str | None:
+    return find_tool(
+        ["llvm-readelf", "llvm-readelf-21", "llvm-readelf-20", "llvm-readelf-19", "llvm-readelf-18", "readelf"],
+        prefer_toolchain=False,
+    )
+
+
+def find_llvm_objdump(arch: str | None = None) -> str | None:
+    candidates = ["llvm-objdump", "llvm-objdump-21", "llvm-objdump-20", "llvm-objdump-19", "llvm-objdump-18"]
+    if arch == "riscv64":
+        candidates.append("riscv64-linux-gnu-objdump")
+    candidates.append("objdump")
+    return find_tool(candidates, prefer_toolchain=False)
 
 
 def find_riscv_gcc() -> str | None:

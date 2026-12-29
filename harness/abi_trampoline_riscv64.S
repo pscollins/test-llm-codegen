@@ -1,9 +1,11 @@
 /*
- * RISC-V LP64D ABI canary trampoline.
+ * RISC-V LP64D ABI canary trampoline (fuzz-pass only) + PC-validated ROI wrappers.
  *
- * Tests preservation of sp and callee-saved registers:
- *   bits  0..11: s0..s11
- *   bits 12..23: fs0..fs11
+ * Verifies preservation of:
+ *   - sp
+ *   - callee-saved registers: s0..s11 (bits 0..11), fs0..fs11 (bits 12..23)
+ *   - 32 bytes of caller-frame stack canaries right above callee sp
+ *   - floating-point rounding mode frm (flags_or_fp_bad bit 0)
  */
 
 .section .bss
@@ -11,6 +13,8 @@
 rv_saved_sp:
     .quad 0
 rv_saved_res:
+    .quad 0
+rv_saved_frm:
     .quad 0
 
 .section .rodata
@@ -40,46 +44,78 @@ rv_canaries:
     .quad 0x3ff123456789ab09  /* fs9 */
     .quad 0x3ff123456789ab0a  /* fs10 */
     .quad 0x3ff123456789ab0b  /* fs11 */
+    .quad 0x5a5a5a5a5a5a5a01  /* stack canary 0 */
+    .quad 0x5a5a5a5a5a5a5a02  /* stack canary 1 */
+    .quad 0x5a5a5a5a5a5a5a03  /* stack canary 2 */
+    .quad 0x5a5a5a5a5a5a5a04  /* stack canary 3 */
 
 .section .text
+
+/* Exported PC-validated ROI sentinel functions for libperfsim.so */
+.globl __tlc_roi_enter
+.type __tlc_roi_enter, @function
+__tlc_roi_enter:
+    slti zero, zero, 0x701
+    ret
+.size __tlc_roi_enter, .-__tlc_roi_enter
+
+.globl __tlc_roi_exit
+.type __tlc_roi_exit, @function
+__tlc_roi_exit:
+    slti zero, zero, 0x702
+    ret
+.size __tlc_roi_exit, .-__tlc_roi_exit
+
 .globl abi_invoke_checked
 .type abi_invoke_checked, @function
 abi_invoke_checked:
-    /* Save ra + s0..s11 + fs0..fs11 = 25 * 8 = 200 -> 208 bytes (16-byte aligned) */
-    addi sp, sp, -208
-    sd ra, 0(sp)
-    sd s0, 8(sp)
-    sd s1, 16(sp)
-    sd s2, 24(sp)
-    sd s3, 32(sp)
-    sd s4, 40(sp)
-    sd s5, 48(sp)
-    sd s6, 56(sp)
-    sd s7, 64(sp)
-    sd s8, 72(sp)
-    sd s9, 80(sp)
-    sd s10, 88(sp)
-    sd s11, 96(sp)
-    fsd fs0, 104(sp)
-    fsd fs1, 112(sp)
-    fsd fs2, 120(sp)
-    fsd fs3, 128(sp)
-    fsd fs4, 136(sp)
-    fsd fs5, 144(sp)
-    fsd fs6, 152(sp)
-    fsd fs7, 160(sp)
-    fsd fs8, 168(sp)
-    fsd fs9, 176(sp)
-    fsd fs10, 184(sp)
-    fsd fs11, 192(sp)
+    /* 32B stack canaries (0..24) + 25*8=200B saved regs (32..231) -> 240B (16B aligned) */
+    addi sp, sp, -240
+    sd ra, 32(sp)
+    sd s0, 40(sp)
+    sd s1, 48(sp)
+    sd s2, 56(sp)
+    sd s3, 64(sp)
+    sd s4, 72(sp)
+    sd s5, 80(sp)
+    sd s6, 88(sp)
+    sd s7, 96(sp)
+    sd s8, 104(sp)
+    sd s9, 112(sp)
+    sd s10, 120(sp)
+    sd s11, 128(sp)
+    fsd fs0, 136(sp)
+    fsd fs1, 144(sp)
+    fsd fs2, 152(sp)
+    fsd fs3, 160(sp)
+    fsd fs4, 168(sp)
+    fsd fs5, 176(sp)
+    fsd fs6, 184(sp)
+    fsd fs7, 192(sp)
+    fsd fs8, 200(sp)
+    fsd fs9, 208(sp)
+    fsd fs10, 216(sp)
+    fsd fs11, 224(sp)
 
     la t0, rv_saved_sp
     sd sp, 0(t0)
     la t0, rv_saved_res
     sd a1, 0(t0)
+    frrm t1
+    la t0, rv_saved_frm
+    sd t1, 0(t0)
 
-    /* Load canaries into s0..s11 and fs0..fs11 */
+    /* Load caller-frame stack canaries and callee-saved register canaries */
     la t3, rv_canaries
+    ld t4, 192(t3)
+    sd t4, 0(sp)
+    ld t4, 200(t3)
+    sd t4, 8(sp)
+    ld t4, 208(t3)
+    sd t4, 16(sp)
+    ld t4, 216(t3)
+    sd t4, 24(sp)
+
     ld s0, 0(t3)
     ld s1, 8(t3)
     ld s2, 16(t3)
@@ -105,7 +141,7 @@ abi_invoke_checked:
     fld fs10, 176(t3)
     fld fs11, 184(t3)
 
-    /* Load fn into t0 and call arguments from args (a0 -> t1) */
+    /* Load fn and call arguments */
     mv t1, a0
     ld t0, 0(t1)
     fld fa0, 56(t1)
@@ -121,9 +157,12 @@ abi_invoke_checked:
 
     jalr ra, t0, 0
 
-    /* Check sp */
+    /* Check & recover sp */
     li t1, 0                    /* clobber_mask */
     li t2, 0                    /* sp_corrupted */
+    li a6, 0                    /* stack_canary_bad */
+    li a7, 0                    /* flags_or_fp_bad */
+
     la t0, rv_saved_sp
     ld t4, 0(t0)
     beq sp, t4, .Lrv_sp_ok
@@ -131,7 +170,32 @@ abi_invoke_checked:
     mv sp, t4
 .Lrv_sp_ok:
 
+    /* Check frm preservation */
+    la t0, rv_saved_frm
+    ld t4, 0(t0)
+    frrm t5
+    beq t4, t5, .Lrv_frm_ok
+    li a7, 1
+    fsrm t4
+.Lrv_frm_ok:
+
+    /* Check caller-frame stack canaries */
     la t3, rv_canaries
+    ld t4, 192(t3)
+    ld t5, 0(sp)
+    bne t4, t5, .Lrv_stack_bad
+    ld t4, 200(t3)
+    ld t5, 8(sp)
+    bne t4, t5, .Lrv_stack_bad
+    ld t4, 208(t3)
+    ld t5, 16(sp)
+    bne t4, t5, .Lrv_stack_bad
+    ld t4, 216(t3)
+    ld t5, 24(sp)
+    beq t4, t5, .Lrv_stack_ok
+.Lrv_stack_bad:
+    li a6, 1
+.Lrv_stack_ok:
 
     .macro CHECK_GPR reg, off, bit
     ld t4, \off(t3)
@@ -182,34 +246,36 @@ abi_invoke_checked:
     ld t6, 0(t0)
     sw t1, 0(t6)
     sw t2, 4(t6)
+    sw a6, 8(t6)
+    sw a7, 12(t6)
 
     /* Restore caller registers */
-    ld ra, 0(sp)
-    ld s0, 8(sp)
-    ld s1, 16(sp)
-    ld s2, 24(sp)
-    ld s3, 32(sp)
-    ld s4, 40(sp)
-    ld s5, 48(sp)
-    ld s6, 56(sp)
-    ld s7, 64(sp)
-    ld s8, 72(sp)
-    ld s9, 80(sp)
-    ld s10, 88(sp)
-    ld s11, 96(sp)
-    fld fs0, 104(sp)
-    fld fs1, 112(sp)
-    fld fs2, 120(sp)
-    fld fs3, 128(sp)
-    fld fs4, 136(sp)
-    fld fs5, 144(sp)
-    fld fs6, 152(sp)
-    fld fs7, 160(sp)
-    fld fs8, 168(sp)
-    fld fs9, 176(sp)
-    fld fs10, 184(sp)
-    fld fs11, 192(sp)
-    addi sp, sp, 208
+    ld ra, 32(sp)
+    ld s0, 40(sp)
+    ld s1, 48(sp)
+    ld s2, 56(sp)
+    ld s3, 64(sp)
+    ld s4, 72(sp)
+    ld s5, 80(sp)
+    ld s6, 88(sp)
+    ld s7, 96(sp)
+    ld s8, 104(sp)
+    ld s9, 112(sp)
+    ld s10, 120(sp)
+    ld s11, 128(sp)
+    fld fs0, 136(sp)
+    fld fs1, 144(sp)
+    fld fs2, 152(sp)
+    fld fs3, 160(sp)
+    fld fs4, 168(sp)
+    fld fs5, 176(sp)
+    fld fs6, 184(sp)
+    fld fs7, 192(sp)
+    fld fs8, 200(sp)
+    fld fs9, 208(sp)
+    fld fs10, 216(sp)
+    fld fs11, 224(sp)
+    addi sp, sp, 240
     ret
 .size abi_invoke_checked, .-abi_invoke_checked
 

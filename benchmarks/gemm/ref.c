@@ -1,7 +1,7 @@
 #include <stddef.h>
 
 /*
- * PolyBench/C-style GEMM kernel (flat row-major arrays for clean C/ASM ABI):
+ * PolyBench/C-style GEMM kernel (runtime-strided flat row-major ABI with restrict):
  *   C := alpha * A * B + beta * C
  *
  * Dimensions:
@@ -15,9 +15,9 @@ void kernel_gemm(
     int nk,
     double alpha,
     double beta,
-    double *C,
-    const double *A,
-    const double *B
+    double * restrict C,
+    const double * restrict A,
+    const double * restrict B
 ) {
     for (int i = 0; i < ni; i++) {
         for (int j = 0; j < nj; j++) {

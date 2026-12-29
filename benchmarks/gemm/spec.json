@@ -1,15 +1,24 @@
 {
   "name": "gemm",
   "category": "dense_linear_algebra",
-  "source": "PolyBench/C 4.2.1 (flat row-major ABI)",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
   "symbol": "kernel_gemm",
-  "signature": "void kernel_gemm(int ni, int nj, int nk, double alpha, double beta, double *C, const double *A, const double *B)",
-  "description": "General matrix multiplication: C := alpha * A * B + beta * C with row-major double arrays.",
+  "signature": "void kernel_gemm(int ni, int nj, int nk, double alpha, double beta, double * restrict C, const double * restrict A, const double * restrict B)",
+  "description": "General matrix multiplication: C := alpha * A * B + beta * C with row-major double arrays and disjoint restrict pointers.",
   "dtype": "f64",
   "tolerance": {
     "rtol": 1e-9,
     "atol": 1e-11
   },
+  "allowed_externs": [
+    "memcpy",
+    "memset",
+    "memmove",
+    "sqrt",
+    "sqrtf",
+    "fma",
+    "fmaf"
+  ],
   "sizes": {
     "fuzz_edge": [
       {"ni": 1, "nj": 1, "nk": 1},
@@ -24,7 +33,7 @@
     ],
     "fuzz_random_max": {"ni": 48, "nj": 48, "nk": 48},
     "fuzz_random_count": 40,
-    "sim": {"ni": 32, "nj": 32, "nk": 32},
+    "sim": {"ni": 48, "nj": 48, "nk": 48},
     "native": {"ni": 128, "nj": 128, "nk": 128}
   },
   "cache_policy": "warm"
