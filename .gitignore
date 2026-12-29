@@ -1,0 +1,22 @@
+# Repo-local built toolchains & run artifacts
+.toolchain/
+runs/
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Native build artifacts
+*.o
+*.so
+*.a
+*.d
+
+# Local secrets / env
+.env
+.env.local

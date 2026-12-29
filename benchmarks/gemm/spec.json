@@ -1,0 +1,31 @@
+{
+  "name": "gemm",
+  "category": "dense_linear_algebra",
+  "source": "PolyBench/C 4.2.1 (flat row-major ABI)",
+  "symbol": "kernel_gemm",
+  "signature": "void kernel_gemm(int ni, int nj, int nk, double alpha, double beta, double *C, const double *A, const double *B)",
+  "description": "General matrix multiplication: C := alpha * A * B + beta * C with row-major double arrays.",
+  "dtype": "f64",
+  "tolerance": {
+    "rtol": 1e-9,
+    "atol": 1e-11
+  },
+  "sizes": {
+    "fuzz_edge": [
+      {"ni": 1, "nj": 1, "nk": 1},
+      {"ni": 1, "nj": 7, "nk": 3},
+      {"ni": 3, "nj": 1, "nk": 5},
+      {"ni": 2, "nj": 3, "nk": 4},
+      {"ni": 7, "nj": 9, "nk": 5},
+      {"ni": 8, "nj": 8, "nk": 8},
+      {"ni": 15, "nj": 17, "nk": 13},
+      {"ni": 16, "nj": 16, "nk": 16},
+      {"ni": 31, "nj": 33, "nk": 19}
+    ],
+    "fuzz_random_max": {"ni": 48, "nj": 48, "nk": 48},
+    "fuzz_random_count": 40,
+    "sim": {"ni": 32, "nj": 32, "nk": 32},
+    "native": {"ni": 128, "nj": 128, "nk": 128}
+  },
+  "cache_policy": "warm"
+}

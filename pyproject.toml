@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "test-llm-codegen"
+version = "0.1.0"
+description = "Self-contained benchmark and experiment harness for LLM-driven low-level codegen across ASM vs. LLVM-opt and native vs. configurable RISC-V performance models."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml>=6.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+tlc = "tlc.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tlc"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
