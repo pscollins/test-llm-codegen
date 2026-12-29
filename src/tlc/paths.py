@@ -41,6 +41,28 @@ def oracle_binary(root: Path | None = None) -> Path:
     return toolchain_dir(root) / "bin" / "ref_oracle_x86_64"
 
 
+def perfsim_plugin(root: Path | None = None) -> Path:
+    return toolchain_dir(root) / "lib" / "libperfsim.so"
+
+
+def sim_profile_path(profile: str, root: Path | None = None) -> Path:
+    p = Path(profile)
+    if p.is_file():
+        return p.resolve()
+    r = root or find_repo_root()
+    cand = r / "sim" / "profiles" / (profile if profile.endswith(".json") else f"{profile}.json")
+    if not cand.is_file():
+        raise FileNotFoundError(f"Simulator hardware profile not found: {cand}")
+    return cand
+
+
+def list_sim_profiles(root: Path | None = None) -> list[str]:
+    pdir = (root or find_repo_root()) / "sim" / "profiles"
+    if not pdir.is_dir():
+        return []
+    return sorted(p.stem for p in pdir.glob("*.json"))
+
+
 def find_tool(names: list[str], prefer_toolchain: bool = True, root: Path | None = None) -> str | None:
     """Find the first available executable among candidate names."""
     if prefer_toolchain:

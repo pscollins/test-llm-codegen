@@ -31,7 +31,7 @@ $(OUT_DIR)/kernel_runner_x86_64: kernel_runner.c abi_trampoline.h gemm_cases.h a
 
 $(OUT_DIR)/kernel_runner_riscv64: kernel_runner.c abi_trampoline.h gemm_cases.h abi_trampoline_riscv64.S
 	@mkdir -p $(OUT_DIR)
-	$(CC_RISCV) $(CFLAGS_COMMON) -rdynamic \
+	$(CC_RISCV) $(CFLAGS_COMMON) -no-pie -rdynamic \
 		kernel_runner.c abi_trampoline_riscv64.S \
 		-o $@ $(LDFLAGS_COMMON)
 

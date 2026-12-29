@@ -48,12 +48,13 @@ FORBIDDEN_MNEMONICS: dict[str, frozenset[str]] = {
     "riscv64": frozenset({"ecall", "ebreak", "c.ebreak"}),
 }
 
-# libperfsim.so ROI magic sentinels:
-#   slti x0, x0, 0x701 -> 0x70102013
-#   slti x0, x0, 0x702 -> 0x70202013
+# libperfsim.so ROI / warmup magic sentinels:
+#   slti x0, x0, 0x701..0x704 -> 0x70102013..0x70402013
 FORBIDDEN_RISCV_ROI_WORDS: frozenset[str] = frozenset({
     "70102013",
     "70202013",
+    "70302013",
+    "70402013",
 })
 
 
@@ -127,7 +128,7 @@ def _scan_disassembly(disasm: str, arch: str) -> list[str]:
             if word_hex in FORBIDDEN_RISCV_ROI_WORDS:
                 violations.append(f"forbidden ROI sentinel encoding 0x{word_hex}")
             elif mnem_lower == "slti" and re.search(
-                r"^(?:zero|x0),\s*(?:zero|x0),\s*(?:1793|1794|0x701|0x702)\b",
+                r"^(?:zero|x0),\s*(?:zero|x0),\s*(?:1793|1794|1795|1796|0x701|0x702|0x703|0x704)\b",
                 ops_str.lower(),
             ):
                 violations.append(f"forbidden ROI sentinel instruction '{mnemonic} {ops_str}'")

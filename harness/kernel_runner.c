@@ -26,6 +26,8 @@
 #if defined(__riscv)
 extern void __tlc_roi_enter(void);
 extern void __tlc_roi_exit(void);
+extern void __tlc_warmup_enter(void);
+extern void __tlc_warmup_exit(void);
 #endif
 
 /* ---------- Raw FD I/O (safe under seccomp-bpf) ---------- */
@@ -133,7 +135,7 @@ typedef struct {
     double *data;
 } redzone_buf_t;
 
-static redzone_buf_t alloc_redzone_doubles(size_t count, bool end_aligned) {
+static redzone_buf_t alloc_redzone_doubles_at(size_t count, bool end_aligned, void *addr_hint) {
     redzone_buf_t b;
     long ps = sysconf(_SC_PAGESIZE);
     b.page_size = (ps > 0) ? (size_t)ps : 4096;
@@ -142,7 +144,7 @@ static redzone_buf_t alloc_redzone_doubles(size_t count, bool end_aligned) {
     if (b.data_pages_len == 0) b.data_pages_len = b.page_size;
     b.map_len = b.page_size + b.data_pages_len + b.page_size;
 
-    void *mem = mmap(NULL, b.map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *mem = mmap(addr_hint, b.map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) {
         fprintf(stderr, "mmap failed for %zu bytes\n", b.map_len);
         exit(2);
@@ -167,6 +169,10 @@ static redzone_buf_t alloc_redzone_doubles(size_t count, bool end_aligned) {
     }
     b.data = (double *)(data_region + b.data_offset);
     return b;
+}
+
+static redzone_buf_t alloc_redzone_doubles(size_t count, bool end_aligned) {
+    return alloc_redzone_doubles_at(count, end_aligned, NULL);
 }
 
 static void protect_redzone_readonly(redzone_buf_t *b) {
@@ -546,10 +552,17 @@ static int run_gemm_bench(
     size_t sz_a = (size_t)ni * (size_t)nk;
     size_t sz_b = (size_t)nk * (size_t)nj;
 
+#if defined(__riscv)
+    redzone_buf_t C_buf = alloc_redzone_doubles_at(sz_c, false, (void *)0x2000000000ULL);
+    redzone_buf_t C_golden = alloc_redzone_doubles_at(sz_c, false, (void *)0x2010000000ULL);
+    redzone_buf_t A_buf = alloc_redzone_doubles_at(sz_a, false, (void *)0x2020000000ULL);
+    redzone_buf_t B_buf = alloc_redzone_doubles_at(sz_b, false, (void *)0x2030000000ULL);
+#else
     redzone_buf_t C_buf = alloc_redzone_doubles(sz_c, false);
     redzone_buf_t C_golden = alloc_redzone_doubles(sz_c, false);
     redzone_buf_t A_buf = alloc_redzone_doubles(sz_a, false);
     redzone_buf_t B_buf = alloc_redzone_doubles(sz_b, false);
+#endif
 
     tlc_rng_t rng;
     tlc_rng_seed(&rng, seed);
@@ -591,7 +604,13 @@ static int run_gemm_bench(
     for (int w = 0; w < warmup; w++) {
         memcpy(C_buf.data, C_golden.data, sz_c * sizeof(double));
         if (cold_cache && scratch) flush_llc(scratch, flush_bytes);
+#if defined(__riscv)
+        if (roi_markers) __tlc_warmup_enter();
+#endif
         fn(ni, nj, nk, alpha, beta, C_buf.data, A_buf.data, B_buf.data);
+#if defined(__riscv)
+        if (roi_markers) __tlc_warmup_exit();
+#endif
     }
 
     int64_t last_insts = -1, last_l1d_misses = -1, last_branch_misses = -1;

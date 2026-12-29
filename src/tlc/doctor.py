@@ -7,9 +7,12 @@ import os
 import platform
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
+from tlc.backends.riscv_sim import sim_bench_so
+from tlc.baselines import compile_c_to_so
 from tlc.paths import (
     find_clang,
     find_llc,
@@ -22,7 +25,10 @@ from tlc.paths import (
     find_riscv_gcc,
     find_riscv_sysroot,
     harness_binary,
+    list_sim_profiles,
+    load_kernel_spec,
     oracle_binary,
+    perfsim_plugin,
 )
 
 
@@ -125,6 +131,36 @@ def _probe_live_pmu(x86_runner: Path) -> dict[str, Any] | None:
     return None
 
 
+def _probe_sim_smoke(repo_root: Path) -> dict[str, Any]:
+    plugin = perfsim_plugin(root=repo_root)
+    rv_runner = harness_binary("riscv64", root=repo_root)
+    qemu = find_qemu_riscv64(root=repo_root)
+    if not (plugin.is_file() and rv_runner.is_file() and qemu):
+        return {"ok": False, "reason": "simulator_not_built"}
+    try:
+        spec = load_kernel_spec("gemm", root=repo_root)
+        with tempfile.TemporaryDirectory(prefix="tlc_doc_sim_") as tmp:
+            so = compile_c_to_so(spec["ref_c_path"], Path(tmp) / "gemm.so", arch="riscv64", opt_flags="-O2")
+            res = sim_bench_so(
+                so,
+                kernel="gemm",
+                profile="normal",
+                dims={"ni": 8, "nj": 8, "nk": 8},
+                root=repo_root,
+            )
+            return {
+                "ok": res.ok and res.roi_entries == 1 and not res.tamper_detected and res.cycles > 0,
+                "cycles": res.cycles,
+                "instructions": res.instructions,
+                "ipc": res.ipc,
+                "roi_entries": res.roi_entries,
+                "tamper_detected": res.tamper_detected,
+                "failure_type": res.failure_type,
+            }
+    except Exception as exc:
+        return {"ok": False, "reason": str(exc)}
+
+
 def _detect_perf_status(x86_runner: Path) -> dict[str, Any]:
     paranoid_str = _read_text(Path("/proc/sys/kernel/perf_event_paranoid"))
     paranoid = int(paranoid_str) if paranoid_str and paranoid_str.lstrip("-").isdigit() else None
@@ -182,6 +218,8 @@ def collect_doctor_report(root: Path | None = None) -> dict[str, Any]:
     x86_runner = harness_binary("x86_64", root=repo_root)
     rv_runner = harness_binary("riscv64", root=repo_root)
     oracle = oracle_binary(root=repo_root)
+    plugin = perfsim_plugin(root=repo_root)
+    sim_smoke = _probe_sim_smoke(repo_root) if qemu_plugins and plugin.is_file() else {"ok": False, "reason": "not_ready"}
 
     return {
         "repo_root": str(repo_root),
@@ -207,6 +245,11 @@ def collect_doctor_report(root: Path | None = None) -> dict[str, Any]:
             "kernel_runner_riscv64": {"path": str(rv_runner), "exists": rv_runner.is_file()},
             "ref_oracle_x86_64": {"path": str(oracle), "exists": oracle.is_file()},
         },
+        "simulator": {
+            "libperfsim": {"path": str(plugin), "exists": plugin.is_file()},
+            "profiles": list_sim_profiles(root=repo_root),
+            "smoke_test": sim_smoke,
+        },
     }
 
 
@@ -215,6 +258,7 @@ def format_doctor_report(report: dict[str, Any]) -> str:
     perf = report["perf"]
     tools = report["tools"]
     harness = report["harness"]
+    sim = report["simulator"]
 
     cache_str = ", ".join(f"{c['level']} {c['type']}={c['size']}" for c in cpu.get("caches", [])) or "unknown"
     pmu = perf.get("pmu_probe") or {}
@@ -250,23 +294,26 @@ def format_doctor_report(report: dict[str, Any]) -> str:
     lines.append(f"  [{'OK' if tools['riscv64_sysroot'] else 'MISSING':7s}] {'rv64_sysroot':13s}: {tools['riscv64_sysroot'] or '-'}")
 
     lines.append("")
-    lines.append("Harness & Oracle Binaries:")
+    lines.append("Harness & Simulator:")
     for name, entry in harness.items():
         st = "OK" if entry["exists"] else "MISSING"
         lines.append(f"  [{st:7s}] {name:22s}: {entry['path']}")
+    lp = sim["libperfsim"]
+    lines.append(f"  [{'OK' if lp['exists'] else 'MISSING':7s}] {'libperfsim.so':22s}: {lp['path']}")
+    lines.append(f"  [{'OK' if sim['profiles'] else 'MISSING':7s}] {'sim profiles':22s}: {', '.join(sim['profiles']) or '-'}")
+    sm = sim["smoke_test"]
+    if sm.get("ok"):
+        lines.append(
+            f"  [OK     ] {'sim PC-ROI smoke':22s}: cycles={sm['cycles']:,}, "
+            f"insts={sm['instructions']:,}, ipc={sm['ipc']:.2f}, roi_entries={sm['roi_entries']}"
+        )
+    else:
+        lines.append(f"  [FAIL   ] {'sim PC-ROI smoke':22s}: {sm}")
 
     if perf["advice"]:
         lines.append("")
         lines.append("Desktop Performance Notes:")
         for note in perf["advice"]:
             lines.append(f"  - {note}")
-
-    if not q.get("tcg_plugins_enabled"):
-        lines.append("")
-        lines.append("Simulator Note (Phase 2):")
-        lines.append(
-            "  - System qemu-riscv64 lacks TCG plugin support; Phase 2's setup will build a "
-            "SHA256-pinned qemu-riscv64 --enable-plugins into .toolchain/bin/."
-        )
 
     return "\n".join(lines)

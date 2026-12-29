@@ -200,8 +200,13 @@ def test_riscv64_gemm_baselines_and_roi(tmp_path: Path) -> None:
     for e in entries:
         assert e.fuzz.ok, f"riscv64 {e.label} fuzz failed: {e.fuzz}"
         assert e.fuzz.placements_checked == 2 * e.fuzz.cases_passed
-        assert e.bench is not None and e.bench.ok
-        assert e.bench.text_size_bytes > 0
+        if e.sim is not None:
+            assert e.sim.ok
+            assert e.sim.cycles > 0
+            assert e.sim.text_size_bytes > 0
+        else:
+            assert e.bench is not None and e.bench.ok
+            assert e.bench.text_size_bytes > 0
 
     spec = load_kernel_spec("gemm")
     so_path = compile_c_to_so(spec["ref_c_path"], tmp_path / "gemm_rv.so", arch="riscv64", opt_flags="-O3")

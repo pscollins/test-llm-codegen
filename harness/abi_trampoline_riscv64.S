@@ -66,6 +66,20 @@ __tlc_roi_exit:
     ret
 .size __tlc_roi_exit, .-__tlc_roi_exit
 
+.globl __tlc_warmup_enter
+.type __tlc_warmup_enter, @function
+__tlc_warmup_enter:
+    slti zero, zero, 0x703
+    ret
+.size __tlc_warmup_enter, .-__tlc_warmup_enter
+
+.globl __tlc_warmup_exit
+.type __tlc_warmup_exit, @function
+__tlc_warmup_exit:
+    slti zero, zero, 0x704
+    ret
+.size __tlc_warmup_exit, .-__tlc_warmup_exit
+
 .globl abi_invoke_checked
 .type abi_invoke_checked, @function
 abi_invoke_checked:

@@ -1,0 +1,44 @@
+{
+  "name": "inverted_alu",
+  "description": "Bizarre ALU latencies: IntAlu/IntBitwise=12 cyc, IntMult/IntDiv=1 cyc, FloatFMA=16 cyc, FloatAdd/FloatMult=2 cyc, FloatDivSqrt=4 cyc.",
+  "issue_width": 4,
+  "rob_size": 128,
+  "store_buffer_entries": 8,
+  "store_forward_latency": 4,
+  "l1d": {
+    "size_bytes": 32768,
+    "line_bytes": 64,
+    "associativity": 8,
+    "write_allocate": true,
+    "tag_latency": 1,
+    "data_latency": 3
+  },
+  "l2": {
+    "size_bytes": 262144,
+    "line_bytes": 64,
+    "associativity": 8,
+    "write_allocate": true,
+    "tag_latency": 3,
+    "data_latency": 10,
+    "miss_bus_latency": 0
+  },
+  "dram_latency": 120,
+  "latencies": {
+    "IntAlu": 12,
+    "IntBitwise": 12,
+    "IntMult": 1,
+    "IntDiv": 1,
+    "FloatAdd": 2,
+    "FloatMult": 2,
+    "FloatFMA": 16,
+    "FloatDivSqrt": 4,
+    "Branch": 1,
+    "Load": 0,
+    "Store": 1,
+    "Other": 1
+  },
+  "branch_predictor": {
+    "gshare_bits": 12,
+    "mispredict_penalty": 15
+  }
+}

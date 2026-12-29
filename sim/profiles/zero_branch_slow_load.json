@@ -1,0 +1,44 @@
+{
+  "name": "zero_branch_slow_load",
+  "description": "Bizarre control/memory profile: 0-cycle branch mispredict penalty, 25-cycle L1d load-to-use latency, 12-cycle IntBitwise.",
+  "issue_width": 4,
+  "rob_size": 128,
+  "store_buffer_entries": 8,
+  "store_forward_latency": 4,
+  "l1d": {
+    "size_bytes": 32768,
+    "line_bytes": 64,
+    "associativity": 8,
+    "write_allocate": true,
+    "tag_latency": 1,
+    "data_latency": 24
+  },
+  "l2": {
+    "size_bytes": 262144,
+    "line_bytes": 64,
+    "associativity": 8,
+    "write_allocate": true,
+    "tag_latency": 3,
+    "data_latency": 31,
+    "miss_bus_latency": 1
+  },
+  "dram_latency": 120,
+  "latencies": {
+    "IntAlu": 1,
+    "IntBitwise": 12,
+    "IntMult": 3,
+    "IntDiv": 20,
+    "FloatAdd": 3,
+    "FloatMult": 4,
+    "FloatFMA": 5,
+    "FloatDivSqrt": 15,
+    "Branch": 1,
+    "Load": 0,
+    "Store": 1,
+    "Other": 1
+  },
+  "branch_predictor": {
+    "gshare_bits": 12,
+    "mispredict_penalty": 0
+  }
+}

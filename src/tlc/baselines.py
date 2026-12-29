@@ -7,8 +7,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from tlc.backends.riscv_sim import SimBenchResult, sim_bench_so
 from tlc.harness_runner import BenchResult, FuzzResult, bench_so, fuzz_so
-from tlc.paths import find_clang, find_lld, find_riscv_gcc, load_kernel_spec
+from tlc.paths import find_clang, find_lld, find_riscv_gcc, load_kernel_spec, perfsim_plugin
 
 
 BASELINE_PRESETS: dict[str, list[str]] = {
@@ -41,6 +42,7 @@ class BaselineEntry:
     so_path: str
     fuzz: FuzzResult
     bench: BenchResult | None = None
+    sim: SimBenchResult | None = None
 
 
 def _link_object_to_so(obj: Path, out: Path, arch: str) -> Path:
@@ -185,6 +187,7 @@ def run_baselines(
     arch: str,
     presets: list[str] | None = None,
     size_key: str | None = None,
+    profile: str | None = None,
     warmup: int = 5,
     trials: int = 31,
     core_id: int = -1,
@@ -194,6 +197,8 @@ def run_baselines(
     """Compile, fuzz-verify, and benchmark standard compiler baselines (-O0/-O2/-O3/-O3_fast)."""
     spec = load_kernel_spec(kernel, root=root)
     preset_names = presets or ["O0", "O2", "O3", "O3_fast"]
+    use_sim = (arch == "riscv64") and (profile is not None or perfsim_plugin(root=root).is_file())
+    sim_profile = profile or "normal"
 
     tmp_ctx = None
     if out_dir is None:
@@ -212,18 +217,22 @@ def run_baselines(
             compile_c_to_so(spec["ref_c_path"], so_path, arch=arch, opt_flags=flags)
             fres = fuzz_so(so_path, kernel=kernel, arch=arch, root=root)
             bres = None
+            sres = None
             if fres.ok:
-                bres = bench_so(
-                    so_path,
-                    kernel=kernel,
-                    arch=arch,
-                    size_key=size_key,
-                    warmup=warmup,
-                    trials=trials,
-                    core_id=core_id,
-                    root=root,
-                )
-            results.append(BaselineEntry(label=name, flags=flags, so_path=str(so_path), fuzz=fres, bench=bres))
+                if use_sim:
+                    sres = sim_bench_so(so_path, kernel=kernel, profile=sim_profile, root=root)
+                else:
+                    bres = bench_so(
+                        so_path,
+                        kernel=kernel,
+                        arch=arch,
+                        size_key=size_key,
+                        warmup=warmup,
+                        trials=trials,
+                        core_id=core_id,
+                        root=root,
+                    )
+            results.append(BaselineEntry(label=name, flags=flags, so_path=str(so_path), fuzz=fres, bench=bres, sim=sres))
     finally:
         if tmp_ctx is not None:
             tmp_ctx.cleanup()

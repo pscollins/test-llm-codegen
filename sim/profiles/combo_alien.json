@@ -1,0 +1,44 @@
+{
+  "name": "combo_alien",
+  "description": "Primary Backend C profile combining inverted_cache (4 KB L1d 8B line @ 41 cyc vs. 256 KB L2 64B line @ 6 cyc) and inverted_alu (IntAlu/Bitwise=12, IntMult/Div=1, FloatFMA=16, FloatAdd/Mult=2).",
+  "issue_width": 4,
+  "rob_size": 128,
+  "store_buffer_entries": 8,
+  "store_forward_latency": 4,
+  "l1d": {
+    "size_bytes": 4096,
+    "line_bytes": 8,
+    "associativity": 4,
+    "write_allocate": false,
+    "tag_latency": 1,
+    "data_latency": 40
+  },
+  "l2": {
+    "size_bytes": 262144,
+    "line_bytes": 64,
+    "associativity": 8,
+    "write_allocate": true,
+    "tag_latency": 1,
+    "data_latency": 3,
+    "miss_bus_latency": 1
+  },
+  "dram_latency": 120,
+  "latencies": {
+    "IntAlu": 12,
+    "IntBitwise": 12,
+    "IntMult": 1,
+    "IntDiv": 1,
+    "FloatAdd": 2,
+    "FloatMult": 2,
+    "FloatFMA": 16,
+    "FloatDivSqrt": 4,
+    "Branch": 1,
+    "Load": 0,
+    "Store": 1,
+    "Other": 1
+  },
+  "branch_predictor": {
+    "gshare_bits": 12,
+    "mispredict_penalty": 15
+  }
+}
