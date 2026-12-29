@@ -1,0 +1,17 @@
+{
+  "name": "atax",
+  "category": "memory_blas2",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_atax",
+  "signature": "void kernel_atax(int m, int n, const double * restrict A, const double * restrict x, double * restrict y, double * restrict tmp)",
+  "description": "Matrix transpose and vector multiplication: tmp := A * x; y := A^T * tmp (A is m x n).",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-9, "atol": 1e-11},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"m": 128, "n": 128},
+    "native": {"m": 512, "n": 512}
+  },
+  "cache_policy": "warm"
+}

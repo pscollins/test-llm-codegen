@@ -1,0 +1,17 @@
+{
+  "name": "seidel-2d",
+  "category": "stencils",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_seidel_2d",
+  "signature": "void kernel_seidel_2d(int tsteps, int n, double * restrict A)",
+  "description": "2D 9-point Gauss-Seidel in-place stencil over tsteps iterations on an n x n grid A.",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-9, "atol": 1e-11},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"tsteps": 8, "n": 48},
+    "native": {"tsteps": 20, "n": 128}
+  },
+  "cache_policy": "warm"
+}

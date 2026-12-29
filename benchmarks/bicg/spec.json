@@ -1,0 +1,17 @@
+{
+  "name": "bicg",
+  "category": "memory_blas2",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_bicg",
+  "signature": "void kernel_bicg(int n, const double * restrict A, const double * restrict p, const double * restrict r, double * restrict s, double * restrict q)",
+  "description": "BiCGSTAB sub-kernel: s := A^T * r and q := A * p for n x n matrix A.",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-9, "atol": 1e-11},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"n": 128},
+    "native": {"n": 512}
+  },
+  "cache_policy": "warm"
+}

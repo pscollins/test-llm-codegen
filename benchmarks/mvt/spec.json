@@ -1,0 +1,17 @@
+{
+  "name": "mvt",
+  "category": "memory_blas2",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_mvt",
+  "signature": "void kernel_mvt(int n, double * restrict x1, double * restrict x2, const double * restrict y1, const double * restrict y2, const double * restrict A)",
+  "description": "Matrix vector product and transpose: x1 += A * y1; x2 += A^T * y2 (n x n matrix A).",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-9, "atol": 1e-11},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"n": 128},
+    "native": {"n": 512}
+  },
+  "cache_policy": "warm"
+}

@@ -14,6 +14,7 @@ from typing import Any
 
 from tlc.hygiene import check_hygiene
 from tlc.paths import (
+    dims_to_d012,
     find_llvm_readelf,
     find_qemu_riscv64,
     find_riscv_sysroot,
@@ -86,7 +87,7 @@ def sim_bench_so(
     so_path: Path | str,
     kernel: str,
     profile: str = "normal",
-    dims: dict[str, int] | None = None,
+    dims: dict[str, int] | tuple[int, int, int] | None = None,
     cold_cache: bool | None = None,
     timeout_s: float = 60.0,
     root: Path | None = None,
@@ -119,7 +120,13 @@ def sim_bench_so(
     prof_path = sim_profile_path(profile, root=root)
     roi_pcs = resolve_runner_roi_pcs(str(runner))
 
-    eff_dims = dims or spec["sizes"]["sim"]
+    if dims is None:
+        d0, d1, d2 = dims_to_d012(kernel, spec["sizes"]["sim"])
+    elif isinstance(dims, tuple):
+        d0, d1, d2 = dims
+    else:
+        d0, d1, d2 = dims_to_d012(kernel, dims)
+
     use_cold = (spec.get("cache_policy", "warm") == "cold") if cold_cache is None else cold_cache
     warmup_iters = 0 if use_cold else 1
 
@@ -147,9 +154,9 @@ def sim_bench_so(
             "--so", str(Path(so_path).resolve()),
             "--symbol", symbol,
             "--mode", "bench",
-            "--ni", str(eff_dims["ni"]),
-            "--nj", str(eff_dims["nj"]),
-            "--nk", str(eff_dims["nk"]),
+            "--dim0", str(d0),
+            "--dim1", str(d1),
+            "--dim2", str(d2),
             "--warmup", str(warmup_iters),
             "--trials", "1",
             "--roi",

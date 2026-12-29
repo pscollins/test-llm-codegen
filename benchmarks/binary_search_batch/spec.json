@@ -1,0 +1,17 @@
+{
+  "name": "binary_search_batch",
+  "category": "integer_bitwise_control",
+  "source": "Standard batch binary search over sorted int64 keys (restrict ABI)",
+  "symbol": "kernel_binary_search_batch",
+  "signature": "void kernel_binary_search_batch(int n_arr, int n_queries, const int64_t * restrict arr, const int64_t * restrict queries, int32_t * restrict out)",
+  "description": "Batch binary search of n_queries int64_t targets in strictly sorted arr[n_arr], writing index or -1 to out[n_queries] (exact bit-match).",
+  "dtype": "i32",
+  "tolerance": {"rtol": 0.0, "atol": 0.0},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"n_arr": 4096, "n_queries": 4096},
+    "native": {"n_arr": 32768, "n_queries": 16384}
+  },
+  "cache_policy": "warm"
+}

@@ -147,3 +147,27 @@ def load_kernel_spec(kernel: str, root: Path | None = None) -> dict[str, Any]:
     data = json.loads(spec_path.read_text(encoding="utf-8"))
     data["ref_c_path"] = str(r / "benchmarks" / kernel / "ref.c")
     return data
+
+
+def list_kernels(root: Path | None = None) -> list[str]:
+    bdir = (root or find_repo_root()) / "benchmarks"
+    if not bdir.is_dir():
+        return []
+    return sorted(p.name for p in bdir.iterdir() if p.is_dir() and (p / "spec.json").is_file())
+
+
+def dims_to_d012(kernel: str, dims: dict[str, int]) -> tuple[int, int, int]:
+    """Map kernel-specific spec dimension dict to canonical (d0, d1, d2) CLI integers."""
+    if kernel == "gemm":
+        return (int(dims["ni"]), int(dims["nj"]), int(dims["nk"]))
+    if kernel in ("2mm", "cholesky", "bicg", "mvt", "floyd_warshall"):
+        return (int(dims["n"]), 1, 1)
+    if kernel in ("trmm", "atax"):
+        return (int(dims["m"]), int(dims["n"]), 1)
+    if kernel in ("jacobi-2d", "seidel-2d", "fdtd-2d"):
+        return (int(dims["tsteps"]), int(dims["n"]), 1)
+    if kernel in ("chacha20_stream", "crc32_buf"):
+        return (int(dims["len"]), 1, 1)
+    if kernel == "binary_search_batch":
+        return (int(dims["n_arr"]), int(dims["n_queries"]), 1)
+    raise ValueError(f"Unknown kernel dimension mapping: {kernel}")

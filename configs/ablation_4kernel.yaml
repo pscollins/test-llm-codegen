@@ -1,0 +1,34 @@
+# Targeted 4-Kernel Ablation Matrix (design.md Section 1)
+# Tests single-axis bizarre profiles + Strict Pass-Only llvm_opt + matched-scale native control.
+name: ablation_4kernel
+output_dir: runs/ablation_4kernel
+
+models:
+  - anthropic:claude-sonnet-4-5
+
+kernels:
+  - gemm
+  - atax
+  - jacobi-2d
+  - binary_search_batch
+
+frontends:
+  - name: asm
+  - name: llvm_opt
+    llvm_mode: interactive
+  - name: llvm_opt
+    llvm_mode: strict_pass_only
+
+backends:
+  - native_x86_sim_size
+  - riscv_normal
+  - riscv_inverted_cache
+  - riscv_inverted_alu
+  - riscv_zero_branch_slow_load
+  - riscv_combo_alien
+
+seeds: [42, 43, 44]
+max_steps: 15
+temperature: 0.2
+warmup: 5
+trials: 31

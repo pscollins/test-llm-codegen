@@ -1,0 +1,26 @@
+# Primary 2x3 Factorial Matrix (design.md Section 1 & 8)
+# All 14 vendored kernels x 2 frontends x 3 backends x 3 seeds
+# Fill in your target model(s) under `models` before running `tlc sweep`.
+name: primary_2x3
+output_dir: runs/primary_2x3
+
+models:
+  - anthropic:claude-sonnet-4-5
+
+kernels: all
+
+frontends:
+  - name: asm
+  - name: llvm_opt
+    llvm_mode: interactive
+
+backends:
+  - native_x86
+  - riscv_normal
+  - riscv_combo_alien
+
+seeds: [42, 43, 44]
+max_steps: 15
+temperature: 0.2
+warmup: 5
+trials: 31

@@ -1,0 +1,17 @@
+{
+  "name": "trmm",
+  "category": "dense_linear_algebra",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_trmm",
+  "signature": "void kernel_trmm(int m, int n, double alpha, const double * restrict A, double * restrict B)",
+  "description": "Triangular matrix multiply: B := alpha * A^T * B with unit lower-triangular A (m x m) and B (m x n).",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-9, "atol": 1e-11},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"m": 48, "n": 48},
+    "native": {"m": 128, "n": 128}
+  },
+  "cache_policy": "warm"
+}

@@ -1,0 +1,17 @@
+{
+  "name": "cholesky",
+  "category": "dense_linear_algebra",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_cholesky",
+  "signature": "void kernel_cholesky(int n, double * restrict A)",
+  "description": "In-place Cholesky factorization of a diagonally dominant symmetric positive-definite n x n matrix A.",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-8, "atol": 1e-10},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"n": 48},
+    "native": {"n": 128}
+  },
+  "cache_policy": "warm"
+}

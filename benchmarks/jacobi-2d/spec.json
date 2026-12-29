@@ -1,0 +1,17 @@
+{
+  "name": "jacobi-2d",
+  "category": "stencils",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_jacobi_2d",
+  "signature": "void kernel_jacobi_2d(int tsteps, int n, double * restrict A, double * restrict B)",
+  "description": "2D 5-point Jacobi stencil over tsteps iterations on n x n ping-pong grids A and B.",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-9, "atol": 1e-11},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"tsteps": 8, "n": 64},
+    "native": {"tsteps": 20, "n": 192}
+  },
+  "cache_policy": "warm"
+}

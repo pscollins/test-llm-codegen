@@ -1,0 +1,17 @@
+{
+  "name": "crc32_buf",
+  "category": "integer_bitwise_control",
+  "source": "IEEE 802.3 CRC-32 (restrict ABI)",
+  "symbol": "kernel_crc32_buf",
+  "signature": "void kernel_crc32_buf(int len, const uint8_t * restrict buf, uint32_t init_crc, uint32_t * restrict out_crc)",
+  "description": "IEEE 802.3 CRC-32 (0xEDB88320) over len bytes (exact bit-match).",
+  "dtype": "u32",
+  "tolerance": {"rtol": 0.0, "atol": 0.0},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"len": 16384},
+    "native": {"len": 131072}
+  },
+  "cache_policy": "warm"
+}

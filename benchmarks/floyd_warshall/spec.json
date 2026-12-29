@@ -1,0 +1,17 @@
+{
+  "name": "floyd_warshall",
+  "category": "integer_bitwise_control",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict int32 ABI)",
+  "symbol": "kernel_floyd_warshall",
+  "signature": "void kernel_floyd_warshall(int n, int32_t * restrict path)",
+  "description": "In-place Floyd-Warshall all-pairs shortest paths on an n x n int32_t distance matrix (exact bit-match).",
+  "dtype": "i32",
+  "tolerance": {"rtol": 0.0, "atol": 0.0},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"n": 48},
+    "native": {"n": 128}
+  },
+  "cache_policy": "warm"
+}

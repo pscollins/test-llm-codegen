@@ -1,0 +1,17 @@
+{
+  "name": "fdtd-2d",
+  "category": "stencils",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_fdtd_2d",
+  "signature": "void kernel_fdtd_2d(int tsteps, int n, double * restrict ex, double * restrict ey, double * restrict hz, const double * restrict fict)",
+  "description": "2D Finite-Difference Time-Domain electromagnetic stencil over tsteps on n x n fields ex, ey, hz.",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-8, "atol": 1e-10},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"tsteps": 8, "n": 48},
+    "native": {"tsteps": 20, "n": 128}
+  },
+  "cache_policy": "warm"
+}

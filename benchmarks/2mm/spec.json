@@ -1,0 +1,17 @@
+{
+  "name": "2mm",
+  "category": "dense_linear_algebra",
+  "source": "PolyBench/C 4.2.1 (runtime-strided restrict flat ABI)",
+  "symbol": "kernel_2mm",
+  "signature": "void kernel_2mm(int n, double alpha, double beta, double * restrict tmp, double * restrict D, const double * restrict A, const double * restrict B, const double * restrict C)",
+  "description": "Two consecutive matrix multiplications: tmp := alpha * A * B; D := beta * D + tmp * C (n x n row-major doubles).",
+  "dtype": "f64",
+  "tolerance": {"rtol": 1e-8, "atol": 1e-10},
+  "allowed_externs": ["memcpy", "memset", "memmove", "sqrt", "sqrtf", "fma", "fmaf"],
+  "sizes": {
+    "fuzz_random_count": 30,
+    "sim": {"n": 36},
+    "native": {"n": 96}
+  },
+  "cache_policy": "warm"
+}
