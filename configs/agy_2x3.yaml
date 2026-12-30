@@ -1,0 +1,32 @@
+# Primary 2x3 Factorial Matrix using Antigravity CLI (`agy --sandbox`)
+# All 14 vendored kernels x 2 frontends x 3 backends x 3 seeds = 252 trajectories per model
+name: agy_primary_2x3
+output_dir: runs/agy_primary_2x3
+
+prompt_template: configs/prompts/fixed_whitebox.md
+
+# Run `agy models` on your desktop to view available slugs for your account.
+models:
+  - agy:gemini-4-neon-high
+
+agy:
+  sandbox: true
+  timeout: 5m
+
+kernels: all
+
+frontends:
+  - name: asm
+  - name: llvm_opt
+    llvm_mode: interactive
+
+backends:
+  - native_x86
+  - riscv_normal
+  - riscv_combo_alien
+
+seeds: [42, 43, 44]
+max_steps: 15
+temperature: 0.2
+warmup: 5
+trials: 31

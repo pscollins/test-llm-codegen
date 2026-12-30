@@ -1,9 +1,12 @@
-"""Zero-bloat multi-provider LLM client (.env + Anthropic, OpenAI/local, Gemini, and offline Mock)."""
+"""Zero-bloat multi-provider LLM client (agy CLI --sandbox, Anthropic, OpenAI/local, Gemini, and offline Mock)."""
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -62,6 +65,11 @@ class BaseLLMClient:
     def __init__(self, model_spec: str) -> None:
         self.model_spec = model_spec
 
+    def prepare_run(self, sandbox_dir: Path) -> None:
+        """Optional per-trajectory lifecycle hook (e.g., reset conversation and bind isolated sandbox cwd)."""
+        (void_dir := sandbox_dir)
+        del void_dir
+
     def chat(
         self,
         system_prompt: str,
@@ -70,6 +78,200 @@ class BaseLLMClient:
         temperature: float = 0.2,
     ) -> LLMResponse:
         raise NotImplementedError
+
+
+class AgyCLIClient(BaseLLMClient):
+    """
+    Headless sandboxed Antigravity CLI (`agy`) provider.
+
+    Model spec format:
+      - `agy:<model-slug>`          (e.g., `agy:gemini-4-neon-high`, `agy:gemini-helium-high`)
+      - `agy:<model-slug>@<effort>` (e.g., `agy:gemini-4-neon-high@high`)
+      - `agy:default`               (uses the user's configured default agy model)
+
+    Isolation & determinism:
+      - Runs inside a dedicated per-run `sandbox_dir` (`run_dir/agy_sandbox/`) outside the repo harness/sim/tests
+      - Enables `--sandbox` (OS-level Linux namespace isolation: no network, hidden host processes, isolated FS)
+      - Enforces `--output-format json --json-schema <schema.json>` for exact structured submissions
+      - Resumes `--conversation <id>` across steps 2..T so only concise per-step feedback is sent
+    """
+
+    def __init__(
+        self,
+        model: str,
+        effort: str | None = None,
+        sandbox: bool = True,
+        print_timeout: str = "5m",
+        mode: str | None = None,
+        agy_bin: str | None = None,
+        sandbox_dir: Path | None = None,
+    ) -> None:
+        spec = f"agy:{model}" + (f"@{effort}" if effort else "")
+        super().__init__(spec)
+        self.model = None if model in ("", "default") else model
+        self.effort = effort
+        self.sandbox = sandbox
+        self.print_timeout = print_timeout
+        self.mode = mode
+        self.agy_bin = agy_bin or shutil.which("agy") or "agy"
+        self.sandbox_dir = sandbox_dir
+        self.conversation_id: str | None = None
+        self._call_counter = 0
+
+    def prepare_run(self, sandbox_dir: Path) -> None:
+        sandbox_dir.mkdir(parents=True, exist_ok=True)
+        self.sandbox_dir = sandbox_dir
+        self.conversation_id = None
+        self._call_counter = 0
+
+    @staticmethod
+    def _build_json_schema(tools: list[dict[str, Any]]) -> dict[str, Any]:
+        names = [t["name"] for t in tools]
+        if names == ["submit_asm"]:
+            return {
+                "type": "object",
+                "properties": {
+                    "rationale": {"type": "string"},
+                    "asm": {"type": "string"},
+                },
+                "required": ["rationale", "asm"],
+            }
+
+        # llvm_opt frontend (interactive or strict_pass_only)
+        submit_tool = next((t for t in tools if t["name"] == "submit_llvm"), None)
+        allow_ir = bool(submit_tool and "ir" in submit_tool.get("parameters", {}).get("properties", {}))
+        props: dict[str, Any] = {
+            "action": {"type": "string", "enum": [n for n in names if n in ("run_opt", "submit_llvm")]},
+            "rationale": {"type": "string"},
+            "passes": {"type": "string"},
+            "opt_flags": {"type": "array", "items": {"type": "string"}},
+            "llc_flags": {"type": "array", "items": {"type": "string"}},
+        }
+        if allow_ir:
+            props["ir"] = {"type": "string"}
+        return {
+            "type": "object",
+            "properties": props,
+            "required": ["action", "passes"],
+        }
+
+    def chat(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        temperature: float = 0.2,
+    ) -> LLMResponse:
+        del temperature  # controlled via agy --model / --effort
+        self._call_counter += 1
+
+        # Turn 1 sends full system + initial white-box prompt; Turns 2..T resume --conversation with latest feedback
+        if self.conversation_id is None:
+            user_msg = messages[-1]["content"] if messages else ""
+            prompt = (
+                f"{system_prompt}\n\n"
+                "IMPORTANT: Return ONLY a valid JSON object matching the enforced --json-schema.\n"
+                "Do NOT modify repository files or try to inspect external harness paths.\n\n"
+                f"{user_msg}"
+            )
+        else:
+            prompt = (
+                f"{messages[-1]['content']}\n\n"
+                "Return ONLY a valid JSON object matching the enforced --json-schema for your next action."
+            )
+
+        schema = self._build_json_schema(tools)
+        cwd = self.sandbox_dir or Path(tempfile.mkdtemp(prefix="tlc_agy_sandbox_"))
+        cwd.mkdir(parents=True, exist_ok=True)
+        schema_path = cwd / ".tlc_output_schema.json"
+        schema_path.write_text(json.dumps(schema, indent=2), encoding="utf-8")
+
+        cmd = [
+            self.agy_bin,
+            "-p", prompt,
+            "--output-format", "json",
+            "--json-schema", str(schema_path),
+            "--print-timeout", self.print_timeout,
+        ]
+        if self.sandbox:
+            cmd.append("--sandbox")
+        if self.model:
+            cmd.extend(["--model", self.model])
+        if self.effort:
+            cmd.extend(["--effort", self.effort])
+        if self.mode:
+            cmd.extend(["--mode", self.mode])
+        if self.conversation_id:
+            cmd.extend(["--conversation", self.conversation_id])
+
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        stdout = proc.stdout.strip()
+        if not stdout:
+            raise RuntimeError(
+                f"agy CLI failed (rc={proc.returncode}): {proc.stderr.strip() or 'empty stdout'}"
+            )
+
+        try:
+            envelope = json.loads(stdout)
+        except json.JSONDecodeError:
+            try:
+                envelope = json.loads(stdout.splitlines()[-1])
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"Failed to parse agy JSON output (rc={proc.returncode}): {stdout[:400]}\nstderr: {proc.stderr[:400]}"
+                ) from exc
+
+        status = envelope.get("status", "")
+        if proc.returncode != 0 or (status and status != "SUCCESS"):
+            raise RuntimeError(
+                f"agy CLI returned status={status!r} rc={proc.returncode}: "
+                f"{envelope.get('error') or proc.stderr.strip()}"
+            )
+
+        conv_id = envelope.get("conversation_id")
+        if conv_id:
+            self.conversation_id = str(conv_id)
+
+        structured = envelope.get("structured_output")
+        if structured is None and envelope.get("response"):
+            try:
+                structured = json.loads(envelope["response"])
+            except json.JSONDecodeError:
+                structured = None
+
+        tool_calls: list[ToolCall] = []
+        if isinstance(structured, dict):
+            tool_names = [t["name"] for t in tools]
+            if tool_names == ["submit_asm"] and "asm" in structured:
+                tool_calls.append(
+                    ToolCall(
+                        id=f"agy_{self._call_counter}",
+                        name="submit_asm",
+                        arguments={
+                            "rationale": structured.get("rationale", ""),
+                            "asm": structured["asm"],
+                        },
+                    )
+                )
+            elif "action" in structured:
+                action = str(structured["action"])
+                args = {k: v for k, v in structured.items() if k != "action" and v is not None}
+                tool_calls.append(ToolCall(id=f"agy_{self._call_counter}", name=action, arguments=args))
+
+        usage = envelope.get("usage") or {}
+        return LLMResponse(
+            text=str(envelope.get("response", "")),
+            tool_calls=tool_calls,
+            input_tokens=int(usage.get("input_tokens", 0)),
+            output_tokens=int(usage.get("output_tokens", 0)),
+            raw=envelope,
+        )
 
 
 class AnthropicClient(BaseLLMClient):
@@ -268,12 +470,32 @@ class ScriptedMockClient(BaseLLMClient):
         return out
 
 
-def create_llm_client(model_spec: str, root: Path | None = None) -> BaseLLMClient:
-    """Create a provider client from '<provider>:<model>' (e.g., anthropic:claude-sonnet-4-5, openai:gpt-4.1, local:qwen, gemini:gemini-2.5-pro)."""
+def create_llm_client(
+    model_spec: str,
+    root: Path | None = None,
+    *,
+    agy_sandbox: bool = True,
+    agy_timeout: str = "5m",
+    agy_mode: str | None = None,
+    agy_bin: str | None = None,
+) -> BaseLLMClient:
+    """Create a provider client from '<provider>:<model>' (agy, anthropic, openai, local, gemini)."""
     load_dotenv(root=root)
     if ":" not in model_spec:
         raise ValueError(f"model_spec must be '<provider>:<model>', got '{model_spec}'")
     provider, model = model_spec.split(":", 1)
+    if provider == "agy":
+        effort: str | None = None
+        if "@" in model:
+            model, effort = model.split("@", 1)
+        return AgyCLIClient(
+            model=model,
+            effort=effort,
+            sandbox=agy_sandbox,
+            print_timeout=agy_timeout,
+            mode=agy_mode,
+            agy_bin=agy_bin,
+        )
     if provider == "anthropic":
         return AnthropicClient(model=model)
     if provider == "openai":
@@ -283,4 +505,4 @@ def create_llm_client(model_spec: str, root: Path | None = None) -> BaseLLMClien
         return OpenAICompatClient(model=model, base_url=base, prefix="local")
     if provider == "gemini":
         return GeminiClient(model=model)
-    raise ValueError(f"Unsupported LLM provider '{provider}'. Supported: anthropic, openai, local, gemini.")
+    raise ValueError(f"Unsupported LLM provider '{provider}'. Supported: agy, anthropic, openai, local, gemini.")

@@ -1,0 +1,39 @@
+# Pilot 1-Kernel (gemm) 2x3 Matrix using Antigravity CLI (`agy --sandbox`)
+# Runs 1 model x 1 kernel x 2 frontends x 3 backends x 1 seed = 6 trajectories
+# Uses a fixed white-box prompt template and per-run isolated agy_sandbox/ workspace.
+name: agy_pilot_gemm
+output_dir: runs/agy_pilot_gemm
+
+prompt_template: configs/prompts/fixed_whitebox.md
+
+# Model format for agy CLI:
+#   agy:<model-slug>                 (e.g., agy:gemini-4-neon-high, agy:gemini-helium-high)
+#   agy:<model-slug>@<effort>        (e.g., agy:gemini-4-neon-high@high)
+#   agy:default                      (uses your configured default agy model)
+models:
+  - agy:gemini-4-neon-high
+
+agy:
+  sandbox: true
+  timeout: 5m
+  # Optional: pin --mode (default or auto); omit to inherit your agy settings
+  # mode: default
+
+kernels:
+  - gemm
+
+frontends:
+  - name: asm
+  - name: llvm_opt
+    llvm_mode: interactive
+
+backends:
+  - native_x86
+  - riscv_normal
+  - riscv_combo_alien
+
+seeds: [42]
+max_steps: 10
+temperature: 0.2
+warmup: 5
+trials: 31

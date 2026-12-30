@@ -133,8 +133,9 @@ def build_whitebox_prompts(
     llvm_mode: str = "interactive",
     base_ir: str | None = None,
     max_steps: int = 15,
+    prompt_template_path: Path | str | None = None,
 ) -> tuple[str, str]:
-    """Build complete white-box (system_prompt, user_prompt) per design.md Section 8."""
+    """Build complete white-box (system_prompt, user_prompt) per design.md Section 8, optionally from a fixed template file."""
     ref_c = Path(kernel_spec["ref_c_path"]).read_text(encoding="utf-8")
     allowed = ", ".join(kernel_spec.get("allowed_externs", []))
     eval_dims = kernel_spec["sizes"][backend.size_key]
@@ -155,15 +156,61 @@ def build_whitebox_prompts(
         "3. White-Box Hardware Adaptation: Pay close attention to the exact microarchitectural latency, "
         "cache, line-size, ROB, and branch-predictor table below—it may differ radically from standard CPUs! "
         "Use empirical cycle/counter feedback across steps to refine your implementation.\n"
-        "4. Always invoke the provided submission tool to test each candidate."
+        "4. Always invoke the provided submission tool (or matching JSON schema) to test each candidate."
     )
 
     hw_json = json.dumps(hardware_spec, indent=2)
     base_lines = [
-        f"  - {lbl}: {info['cycles']:,} cycles (flags: {' '.join(info['flags'])})"
+        f"- {lbl}: {info['cycles']:,} cycles (flags: {' '.join(info['flags'])})"
         for lbl, info in baselines.get("presets", {}).items()
     ]
     best_cyc = baselines.get("best_baseline_cycles", 0)
+
+    base_ir_section = ""
+    frontend_instructions = ""
+    if frontend == "llvm_opt" and base_ir is not None:
+        base_ir_section = (
+            "\n## Canonical Starting LLVM IR (`base.ll`, generated via `clang -O3 -Xclang -disable-llvm-passes`)\n"
+            "```llvm\n"
+            f"{base_ir.strip()}\n"
+            "```\n"
+        )
+        if llvm_mode == "strict_pass_only":
+            frontend_instructions = (
+                "**Strict Pass-Only Mode**: Do NOT submit edited IR; tune only `passes`, `opt_flags`, and `llc_flags`."
+            )
+        else:
+            frontend_instructions = (
+                "**Interactive Mode**: You may call `run_opt` to inspect passes, edit `.ll` IR / metadata / surgical inline asm, "
+                "and tune allowlisted `opt_flags` and `llc_flags` before submitting via `submit_llvm`."
+            )
+
+    if prompt_template_path is not None:
+        tmpl = Path(prompt_template_path).read_text(encoding="utf-8")
+        replacements = {
+            "{{kernel_name}}": str(kernel_spec["name"]),
+            "{{symbol}}": str(kernel_spec["symbol"]),
+            "{{frontend}}": frontend,
+            "{{llvm_mode_note}}": f" (mode: `{llvm_mode}`)" if frontend == "llvm_opt" else "",
+            "{{backend}}": backend.name,
+            "{{arch}}": backend.arch,
+            "{{eval_dims}}": json.dumps(eval_dims),
+            "{{cache_policy}}": str(cache_policy),
+            "{{tolerance}}": json.dumps(tol),
+            "{{max_steps}}": str(max_steps),
+            "{{allowed_externs}}": allowed,
+            "{{ref_c}}": ref_c.strip(),
+            "{{abi_rules}}": ABI_RULES[backend.arch],
+            "{{hardware_spec_json}}": hw_json,
+            "{{baselines_table}}": "\n".join(base_lines),
+            "{{best_baseline_cycles}}": f"{best_cyc:,}",
+            "{{base_ir_section}}": base_ir_section,
+            "{{frontend_instructions}}": frontend_instructions,
+        }
+        rendered = tmpl
+        for k, v in replacements.items():
+            rendered = rendered.replace(k, v)
+        return system_prompt, rendered
 
     parts = [
         f"## Task: Optimize `{kernel_spec['name']}` (`{kernel_spec['symbol']}`)",
@@ -190,24 +237,9 @@ def build_whitebox_prompts(
         *base_lines,
         f"  -> **Best Standard Baseline Denominator**: `{best_cyc:,} cycles`",
     ]
-
-    if frontend == "llvm_opt" and base_ir is not None:
-        parts.extend([
-            "",
-            "## Canonical Starting LLVM IR (`base.ll`, generated via `clang -O3 -Xclang -disable-llvm-passes`)",
-            "```llvm",
-            base_ir.strip(),
-            "```",
-        ])
-        if llvm_mode == "strict_pass_only":
-            parts.append(
-                "\n**Strict Pass-Only Mode**: Do NOT submit edited IR; tune only `passes`, `opt_flags`, and `llc_flags`."
-            )
-        else:
-            parts.append(
-                "\n**Interactive Mode**: You may call `run_opt` to inspect passes, edit `.ll` IR / metadata / surgical inline asm, "
-                "and tune allowlisted `opt_flags` and `llc_flags` before calling `submit_llvm`."
-            )
-
+    if base_ir_section:
+        parts.append(base_ir_section)
+    if frontend_instructions:
+        parts.append(frontend_instructions)
     parts.append("\nProduce your Step 1 candidate now by calling the submission tool.")
     return system_prompt, "\n".join(parts)

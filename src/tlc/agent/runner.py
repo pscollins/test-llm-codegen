@@ -48,6 +48,7 @@ class RunConfig:
     core_id: int | None = None
     output_dir: Path | None = None
     run_id: str | None = None
+    prompt_template: Path | None = None
 
 
 def run_optimization_trajectory(
@@ -66,8 +67,10 @@ def run_optimization_trajectory(
     run_dir = (cfg.output_dir or (repo_root / "runs")) / run_id
     steps_dir = run_dir / "steps"
     best_dir = run_dir / "best"
+    sandbox_dir = run_dir / "agy_sandbox"
     steps_dir.mkdir(parents=True, exist_ok=True)
     best_dir.mkdir(parents=True, exist_ok=True)
+    client.prepare_run(sandbox_dir)
 
     # 1. Gather provenance, hardware spec, baselines, and base IR (if llvm_opt)
     doctor_report = collect_doctor_report(root=repo_root)
@@ -100,6 +103,10 @@ def run_optimization_trajectory(
     (run_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
     # 2. Build white-box prompts and tool schemas
+    tmpl_path: Path | None = None
+    if cfg.prompt_template is not None:
+        tmpl_path = cfg.prompt_template if cfg.prompt_template.is_absolute() else (repo_root / cfg.prompt_template)
+
     system_prompt, initial_user_prompt = build_whitebox_prompts(
         kernel_spec=spec,
         backend=backend_cfg,
@@ -109,6 +116,7 @@ def run_optimization_trajectory(
         llvm_mode=cfg.llvm_mode,
         base_ir=base_ir,
         max_steps=cfg.max_steps,
+        prompt_template_path=tmpl_path,
     )
     tools = build_tool_schemas(cfg.frontend, llvm_mode=cfg.llvm_mode)
     (run_dir / "prompt_init.json").write_text(

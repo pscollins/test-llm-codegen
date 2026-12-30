@@ -1,0 +1,23 @@
+{
+  "$comment": "Optional least-privilege permissions snippet for ~/.gemini/antigravity-cli/settings.json when running sandboxed test-llm-codegen experiments via `agy --sandbox`. Precedence: deny > ask > allow.",
+  "permissions": {
+    "deny": [
+      "command(rm -rf)",
+      "command(sudo)",
+      "command(curl)",
+      "command(wget)",
+      "command(ssh)",
+      "command(scp)",
+      "command(git push)",
+      "read_url(*)",
+      "execute_url(*)",
+      "download_url(*)",
+      "read_file(~/.ssh)",
+      "read_file(~/.aws)",
+      "read_file(~/.git-credentials)",
+      "read_file(.env)",
+      "write_file(~/.ssh)"
+    ],
+    "allow": []
+  }
+}

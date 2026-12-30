@@ -36,6 +36,12 @@ def expand_sweep_plan(config_path: Path | str, root: Path | None = None) -> tupl
     if not out_dir.is_absolute():
         out_dir = repo_root / out_dir
 
+    tmpl_raw = cfg_raw.get("prompt_template")
+    prompt_tmpl: Path | None = None
+    if tmpl_raw:
+        p = Path(str(tmpl_raw))
+        prompt_tmpl = p if p.is_absolute() else (repo_root / p)
+
     plan: list[RunConfig] = []
     for model in models:
         safe_model = model.replace(":", "_").replace("/", "_")
@@ -65,6 +71,7 @@ def expand_sweep_plan(config_path: Path | str, root: Path | None = None) -> tupl
                                 trials=trials,
                                 output_dir=out_dir,
                                 run_id=run_id,
+                                prompt_template=prompt_tmpl,
                             )
                         )
     return cfg_raw, plan
@@ -76,16 +83,20 @@ def execute_sweep(
     skip_existing: bool = True,
     verify_heldout: bool = True,
     client_override: BaseLLMClient | None = None,
+    agy_bin_override: str | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
     """Execute (or dry-run) all runs in a YAML experiment matrix config."""
     repo_root = root or find_repo_root()
     cfg_raw, plan = expand_sweep_plan(config_path, root=repo_root)
+    agy_cfg = cfg_raw.get("agy") or {}
 
     if dry_run:
         return {
             "name": cfg_raw.get("name", "sweep"),
             "dry_run": True,
+            "prompt_template": str(plan[0].prompt_template) if plan and plan[0].prompt_template else None,
+            "agy": agy_cfg or None,
             "total_runs": len(plan),
             "runs": [
                 {
@@ -113,7 +124,14 @@ def execute_sweep(
         client = client_override
         if client is None:
             if rcfg.model not in clients:
-                clients[rcfg.model] = create_llm_client(rcfg.model, root=repo_root)
+                clients[rcfg.model] = create_llm_client(
+                    rcfg.model,
+                    root=repo_root,
+                    agy_sandbox=bool(agy_cfg.get("sandbox", True)),
+                    agy_timeout=str(agy_cfg.get("timeout", "5m")),
+                    agy_mode=agy_cfg.get("mode"),
+                    agy_bin=agy_bin_override or agy_cfg.get("bin"),
+                )
             client = clients[rcfg.model]
 
         summary = run_optimization_trajectory(rcfg, client=client, root=repo_root)

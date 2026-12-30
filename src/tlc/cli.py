@@ -48,7 +48,12 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    client = create_llm_client(args.model)
+    client = create_llm_client(
+        args.model,
+        agy_sandbox=not args.agy_no_sandbox,
+        agy_timeout=args.agy_timeout,
+        agy_mode=args.agy_mode,
+    )
     cfg = RunConfig(
         kernel=args.kernel,
         frontend=args.frontend,
@@ -63,6 +68,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         core_id=args.core if args.core >= 0 else None,
         output_dir=Path(args.output_dir) if args.output_dir else None,
         run_id=args.run_id,
+        prompt_template=Path(args.prompt_template) if args.prompt_template else None,
     )
     summary = run_optimization_trajectory(cfg, client=client)
     print(json.dumps(summary, indent=2))
@@ -288,6 +294,10 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--core", type=int, default=-1)
     p_run.add_argument("--output-dir", default=None)
     p_run.add_argument("--run-id", default=None)
+    p_run.add_argument("--prompt-template", default=None, help="Path to a fixed white-box prompt template (e.g., configs/prompts/fixed_whitebox.md)")
+    p_run.add_argument("--agy-no-sandbox", action="store_true", help="Disable --sandbox when using agy:<model> (not recommended)")
+    p_run.add_argument("--agy-timeout", default="5m", help="Per-turn --print-timeout passed to agy CLI (default: 5m)")
+    p_run.add_argument("--agy-mode", choices=["default", "auto"], default=None, help="Optional --mode override passed to agy CLI")
     p_run.set_defaults(func=_cmd_run)
 
     p_ver = sub.add_parser("verify", help="Run Tier 3 held-out fuzz verification and adjacent-size cliff check on a candidate .so")

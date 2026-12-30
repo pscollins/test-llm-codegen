@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -209,6 +210,7 @@ def collect_doctor_report(root: Path | None = None) -> dict[str, Any]:
     sysroot = find_riscv_sysroot()
     readelf = find_llvm_readelf()
     objdump = find_llvm_objdump()
+    agy_bin = shutil.which("agy")
 
     qemu_plugins = False
     if qemu:
@@ -234,6 +236,7 @@ def collect_doctor_report(root: Path | None = None) -> dict[str, Any]:
             "llvm_objdump": {"path": objdump},
             "riscv64_gcc": {"path": rv_gcc, "version": _cmd_first_line([rv_gcc, "--version"]) if rv_gcc else None},
             "riscv64_sysroot": sysroot,
+            "agy": {"path": agy_bin, "version": _cmd_first_line([agy_bin, "--version"]) if agy_bin else None},
             "qemu_riscv64": {
                 "path": qemu,
                 "version": _cmd_first_line([qemu, "--version"]) if qemu else None,
@@ -292,6 +295,11 @@ def format_doctor_report(report: dict[str, Any]) -> str:
         f"(TCG plugins: {q.get('tcg_plugins_enabled')})"
     )
     lines.append(f"  [{'OK' if tools['riscv64_sysroot'] else 'MISSING':7s}] {'rv64_sysroot':13s}: {tools['riscv64_sysroot'] or '-'}")
+    agy_entry = tools.get("agy") or {}
+    agy_status = "OK" if agy_entry.get("path") else "OPT"
+    agy_ver = f" ({agy_entry['version']})" if agy_entry.get("version") else ""
+    agy_detail = f"{agy_entry['path']}{agy_ver}" if agy_entry.get("path") else "- (optional; install for agy:<model>)"
+    lines.append(f"  [{agy_status:7s}] {'agy':13s}: {agy_detail}")
 
     lines.append("")
     lines.append("Harness & Simulator:")
