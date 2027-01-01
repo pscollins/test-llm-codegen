@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -105,6 +106,8 @@ class AgyCLIClient(BaseLLMClient):
         mode: str | None = None,
         agy_bin: str | None = None,
         sandbox_dir: Path | None = None,
+        max_retries: int = 3,
+        retry_delay_s: float = 15.0,
     ) -> None:
         spec = f"agy:{model}" + (f"@{effort}" if effort else "")
         super().__init__(spec)
@@ -115,8 +118,36 @@ class AgyCLIClient(BaseLLMClient):
         self.mode = mode
         self.agy_bin = agy_bin or shutil.which("agy") or "agy"
         self.sandbox_dir = sandbox_dir
+        self.max_retries = max(0, int(max_retries))
+        self.retry_delay_s = max(0.0, float(retry_delay_s))
         self.conversation_id: str | None = None
         self._call_counter = 0
+
+    @staticmethod
+    def _is_transient_error(err_text: str) -> bool:
+        low = err_text.lower()
+        markers = (
+            "network issue",
+            "try again",
+            "temporarily unavailable",
+            "unavailable",
+            "connection reset",
+            "connection refused",
+            "broken pipe",
+            "timed out",
+            "timeout",
+            "rate limit",
+            "overloaded",
+            " 429",
+            " 502",
+            " 503",
+            " 504",
+            "http 429",
+            "http 502",
+            "http 503",
+            "http 504",
+        )
+        return any(m in low for m in markers)
 
     def prepare_run(self, sandbox_dir: Path) -> None:
         sandbox_dir.mkdir(parents=True, exist_ok=True)
@@ -204,35 +235,56 @@ class AgyCLIClient(BaseLLMClient):
         if self.conversation_id:
             cmd.extend(["--conversation", self.conversation_id])
 
-        proc = subprocess.run(
-            cmd,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        stdout = proc.stdout.strip()
-        if not stdout:
-            raise RuntimeError(
-                f"agy CLI failed (rc={proc.returncode}): {proc.stderr.strip() or 'empty stdout'}"
+        envelope: dict[str, Any] = {}
+        last_err: RuntimeError | None = None
+        for attempt in range(self.max_retries + 1):
+            proc = subprocess.run(
+                cmd,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                check=False,
             )
+            stdout = proc.stdout.strip()
+            if not stdout:
+                err_msg = f"agy CLI failed (rc={proc.returncode}): {proc.stderr.strip() or 'empty stdout'}"
+                last_err = RuntimeError(err_msg)
+                if attempt < self.max_retries and self._is_transient_error(err_msg):
+                    time.sleep(self.retry_delay_s * (2 ** attempt))
+                    continue
+                raise last_err
 
-        try:
-            envelope = json.loads(stdout)
-        except json.JSONDecodeError:
             try:
-                envelope = json.loads(stdout.splitlines()[-1])
-            except json.JSONDecodeError as exc:
-                raise RuntimeError(
-                    f"Failed to parse agy JSON output (rc={proc.returncode}): {stdout[:400]}\nstderr: {proc.stderr[:400]}"
-                ) from exc
+                envelope = json.loads(stdout)
+            except json.JSONDecodeError:
+                try:
+                    envelope = json.loads(stdout.splitlines()[-1])
+                except json.JSONDecodeError as exc:
+                    err_msg = (
+                        f"Failed to parse agy JSON output (rc={proc.returncode}): "
+                        f"{stdout[:400]}\nstderr: {proc.stderr[:400]}"
+                    )
+                    last_err = RuntimeError(err_msg)
+                    if attempt < self.max_retries and self._is_transient_error(err_msg):
+                        time.sleep(self.retry_delay_s * (2 ** attempt))
+                        continue
+                    raise last_err from exc
 
-        status = envelope.get("status", "")
-        if proc.returncode != 0 or (status and status != "SUCCESS"):
-            raise RuntimeError(
-                f"agy CLI returned status={status!r} rc={proc.returncode}: "
-                f"{envelope.get('error') or proc.stderr.strip()}"
-            )
+            status = envelope.get("status", "")
+            if proc.returncode != 0 or (status and status != "SUCCESS"):
+                err_detail = str(envelope.get("error") or proc.stderr.strip())
+                err_msg = f"agy CLI returned status={status!r} rc={proc.returncode}: {err_detail}"
+                last_err = RuntimeError(err_msg)
+                if attempt < self.max_retries and self._is_transient_error(err_detail):
+                    time.sleep(self.retry_delay_s * (2 ** attempt))
+                    continue
+                raise last_err
+
+            last_err = None
+            break
+
+        if last_err is not None:
+            raise last_err
 
         conv_id = envelope.get("conversation_id")
         if conv_id:

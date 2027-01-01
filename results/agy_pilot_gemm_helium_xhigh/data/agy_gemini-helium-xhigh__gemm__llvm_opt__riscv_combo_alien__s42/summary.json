@@ -1,0 +1,57 @@
+{
+  "run_id": "agy_gemini-helium-xhigh__gemm__llvm_opt__riscv_combo_alien__s42",
+  "run_dir": "/home/patrick/code/test-llm-codegen/runs/agy_pilot_gemm/agy_gemini-helium-xhigh__gemm__llvm_opt__riscv_combo_alien__s42",
+  "kernel": "gemm",
+  "frontend": "llvm_opt",
+  "llvm_mode": "interactive",
+  "backend": "riscv_combo_alien",
+  "arch": "riscv64",
+  "model": "agy:gemini-helium-xhigh",
+  "seed": 42,
+  "max_steps": 10,
+  "pass_at_1": false,
+  "pass_at_t": true,
+  "best_step": 9,
+  "best_cycles": 59588,
+  "best_baseline_cycles": 1450353,
+  "best_speedup": 24.3397,
+  "penalty_floor_applied": false,
+  "best_so_path": "/home/patrick/code/test-llm-codegen/runs/agy_pilot_gemm/agy_gemini-helium-xhigh__gemm__llvm_opt__riscv_combo_alien__s42/best/candidate.so",
+  "total_input_tokens": 2471455,
+  "total_output_tokens": 2671551,
+  "heldout": {
+    "ok": false,
+    "kernel": "gemm",
+    "backend": "riscv_combo_alien",
+    "unseen_fuzz_ok": true,
+    "adjacent_fuzz_ok": true,
+    "cliff_detected": true,
+    "cliff_ratio": 4.48,
+    "eval_cycles": 59588,
+    "adjacent_cycles": {
+      "N-1": 266966,
+      "N+1": 122355
+    },
+    "details": {
+      "base_dims": [
+        48,
+        48,
+        48
+      ],
+      "adjacent_dims": {
+        "N-1": [
+          47,
+          47,
+          47
+        ],
+        "N+1": [
+          49,
+          49,
+          49
+        ]
+      }
+    }
+  },
+  "tier3_passed": false,
+  "effective_speedup": 0.4617
+}

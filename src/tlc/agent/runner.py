@@ -126,6 +126,7 @@ def run_optimization_trajectory(
 
     messages: list[dict[str, Any]] = [{"role": "user", "content": initial_user_prompt}]
     traj_path = run_dir / "trajectory.jsonl"
+    traj_path.write_text("", encoding="utf-8")
 
     best_cycles: int | None = None
     best_step: int | None = None

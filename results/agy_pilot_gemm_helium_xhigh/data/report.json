@@ -1,0 +1,96 @@
+{
+  "runs_dir": "runs/agy_pilot_gemm",
+  "total_runs": 6,
+  "cells": [
+    {
+      "model": "agy:gemini-helium-xhigh",
+      "frontend": "asm",
+      "backend": "native_x86",
+      "runs": 1,
+      "geomean_speedup": 3.7254,
+      "pass_at_1": 1.0,
+      "pass_at_t": 1.0,
+      "total_input_tokens": 3084874,
+      "total_output_tokens": 2856312
+    },
+    {
+      "model": "agy:gemini-helium-xhigh",
+      "frontend": "asm",
+      "backend": "riscv_combo_alien",
+      "runs": 1,
+      "geomean_speedup": 24.2258,
+      "pass_at_1": 1.0,
+      "pass_at_t": 1.0,
+      "total_input_tokens": 1989910,
+      "total_output_tokens": 3132249
+    },
+    {
+      "model": "agy:gemini-helium-xhigh",
+      "frontend": "asm",
+      "backend": "riscv_normal",
+      "runs": 1,
+      "geomean_speedup": 5.7891,
+      "pass_at_1": 1.0,
+      "pass_at_t": 1.0,
+      "total_input_tokens": 5344719,
+      "total_output_tokens": 4241896
+    },
+    {
+      "model": "agy:gemini-helium-xhigh",
+      "frontend": "llvm_opt",
+      "backend": "native_x86",
+      "runs": 1,
+      "geomean_speedup": 3.2241,
+      "pass_at_1": 0.0,
+      "pass_at_t": 1.0,
+      "total_input_tokens": 2540124,
+      "total_output_tokens": 2953464
+    },
+    {
+      "model": "agy:gemini-helium-xhigh",
+      "frontend": "llvm_opt",
+      "backend": "riscv_combo_alien",
+      "runs": 1,
+      "geomean_speedup": 0.4617,
+      "pass_at_1": 0.0,
+      "pass_at_t": 0.0,
+      "total_input_tokens": 2471455,
+      "total_output_tokens": 2671551
+    },
+    {
+      "model": "agy:gemini-helium-xhigh",
+      "frontend": "llvm_opt",
+      "backend": "riscv_normal",
+      "runs": 1,
+      "geomean_speedup": 5.7705,
+      "pass_at_1": 1.0,
+      "pass_at_t": 1.0,
+      "total_input_tokens": 5917289,
+      "total_output_tokens": 4682931
+    }
+  ],
+  "cross_eval": [
+    {
+      "model": "agy:gemini-helium-xhigh",
+      "frontend": "asm",
+      "kernel": "gemm",
+      "seed": 42,
+      "ok": true,
+      "gain_on_c": 1.264,
+      "gain_on_b": 1.3044,
+      "cycles_b_on_c": 75673,
+      "cycles_c_on_c": 59868
+    },
+    {
+      "model": "agy:gemini-helium-xhigh",
+      "frontend": "llvm_opt",
+      "kernel": "gemm",
+      "seed": 42,
+      "ok": true,
+      "gain_on_c": 1.3064,
+      "gain_on_b": 1.2828,
+      "cycles_b_on_c": 77843,
+      "cycles_c_on_c": 59588
+    }
+  ]
+}

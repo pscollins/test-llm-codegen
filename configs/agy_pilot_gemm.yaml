@@ -11,11 +11,11 @@ prompt_template: configs/prompts/fixed_whitebox.md
 #   agy:<model-slug>@<effort>        (e.g., agy:gemini-4-neon-high@high)
 #   agy:default                      (uses your configured default agy model)
 models:
-  - agy:gemini-4-neon-high
+  - agy:gemini-helium-xhigh
 
 agy:
   sandbox: true
-  timeout: 5m
+  timeout: 15m
   # Optional: pin --mode (default or auto); omit to inherit your agy settings
   # mode: default
 

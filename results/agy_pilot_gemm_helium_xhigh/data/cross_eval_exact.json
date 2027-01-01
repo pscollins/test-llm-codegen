@@ -1,0 +1,26 @@
+{
+  "asm": {
+    "ok": true,
+    "kernel": "gemm",
+    "profile_b": "normal",
+    "profile_c": "combo_alien",
+    "cycles_b_on_b": 41800,
+    "cycles_b_on_c": 75673,
+    "cycles_c_on_b": 54525,
+    "cycles_c_on_c": 59868,
+    "gain_on_c": 1.264,
+    "gain_on_b": 1.3044
+  },
+  "llvm_opt": {
+    "ok": true,
+    "kernel": "gemm",
+    "profile_b": "normal",
+    "profile_c": "combo_alien",
+    "cycles_b_on_b": 41936,
+    "cycles_b_on_c": 77843,
+    "cycles_c_on_b": 53794,
+    "cycles_c_on_c": 59588,
+    "gain_on_c": 1.3064,
+    "gain_on_b": 1.2828
+  }
+}

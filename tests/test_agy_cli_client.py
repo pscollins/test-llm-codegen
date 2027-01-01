@@ -375,3 +375,41 @@ max_steps: 1
     assert "--sandbox" in logs[0]["argv"]
     assert "--model" not in logs[0]["argv"]  # agy:default omits --model
     assert logs[0]["argv"][logs[0]["argv"].index("--print-timeout") + 1] == "2m"
+
+
+def test_agy_cli_retries_transient_network_errors(tmp_path: Path) -> None:
+    fake_agy, log_file = _make_fake_agy(
+        tmp_path,
+        [
+            {
+                "status": "ERROR",
+                "error": "There was a network issue connecting to the server, please try again.",
+            },
+            {
+                "conversation_id": "conv-retry-1",
+                "status": "SUCCESS",
+                "structured_output": {
+                    "rationale": "recovered after transient error",
+                    "asm": ".text\n.globl kernel_gemm\nkernel_gemm:\n  ret\n",
+                },
+                "usage": {"input_tokens": 100, "output_tokens": 25},
+            },
+        ],
+    )
+    client = AgyCLIClient(
+        model="gemini-helium-xhigh",
+        agy_bin=str(fake_agy),
+        sandbox_dir=tmp_path / "sbx",
+        max_retries=2,
+        retry_delay_s=0.0,
+    )
+    resp = client.chat(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "hello"}],
+        tools=[{"name": "submit_asm", "description": "", "parameters": {}}],
+    )
+    assert client.conversation_id == "conv-retry-1"
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].name == "submit_asm"
+    logs = [json.loads(l) for l in log_file.read_text(encoding="utf-8").splitlines()]
+    assert len(logs) == 2
