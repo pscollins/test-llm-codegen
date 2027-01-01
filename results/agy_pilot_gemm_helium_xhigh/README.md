@@ -1,39 +1,67 @@
-# `gemm` 2×3 Pilot Experiment Report — Gemini Helium (XHigh)
+# `test-llm-codegen`: Project Overview & `gemm` 2×3 Pilot Report (Gemini Helium XHigh)
 
-**Date**: 2027-01-01 · **Model**: `agy:gemini-helium-xhigh` (`agy` CLI 1.6.6, `--sandbox`) · **Kernel**: `gemm` (runtime-strided `restrict` FP64) · **Budget**: 10 steps / trajectory · **Seed**: `42`
-
-This report summarizes the first end-to-end bare-metal + deterministic-simulator pilot sweep of `test-llm-codegen` across all **6 cells of the 2 × 3 factorial matrix**:
-
-- **Frontends**: Direct Assembly (`asm`) vs. Interactive LLVM IR + `opt`/`llc` (`llvm_opt`, inline `asm` permitted)
-- **Backends**:
-  - **Backend A (`native_x86`)**: Bare-metal **AMD Ryzen 9 9950X** (Zen 5, AVX-512, `performance` governor, non-multiplexed 4/4 hardware PMU `perf_event_open`), evaluated at `128 × 128 × 128`
-  - **Backend B (`riscv_normal`)**: Deterministic `rv64gc` QEMU 9.1.2 TCG simulator (`libperfsim.so`, `normal.json`), evaluated at `48 × 48 × 48`
-  - **Backend C (`riscv_combo_alien`)**: Identical ISA/ABI/oracle with inverted cache (`4 KB` 8B-line L1d hit = **41 cyc** vs. `256 KB` 64B-line L2 hit = **6 cyc**) and inverted ALU (`IntAlu` = **12 cyc**, `IntMult` = **1 cyc**, `FloatFMA` = **16 cyc**, `FloatAdd`/`FloatMult` = **2 cyc**), evaluated at `48 × 48 × 48`
-
-All raw text telemetry (`summary.json`, `metadata.json`, `trajectory.jsonl`, `prompt_init.json`, `report.json`, `cross_eval_exact.json`, and winning `best/candidate.{s,ll}` artifacts) is archived in [`data/`](data/). Charts can be regenerated from the committed data via `python3 results/agy_pilot_gemm_helium_xhigh/generate_charts.py`.
+**Date**: 2027-01-01 · **Model**: `agy:gemini-helium-xhigh` (`agy` CLI 1.6.6, `--sandbox`) · **Pilot Kernel**: `gemm` (runtime-strided `restrict` FP64) · **Budget**: 10 steps / trajectory · **Seed**: `42`
 
 ---
 
 ## Executive Summary
 
-1. **Massive speedups across every backend — up to 24.2× verified on the alien microarchitecture**:
-   - On real Zen 5 hardware (`native_x86`), Gemini Helium (XHigh) beat the best `clang -O3 -ffast-math -march=native` baseline by **`3.73×`** (`asm`) and **`3.22×`** (`llvm_opt`), both passing Tier 3 held-out and cliff checks.
-   - On `riscv_normal`, both frontends broke the scalar $2N^3$ FMA floor by implementing **1-level Strassen-Winograd ⟨2,2,2⟩** register-blocked kernels hitting **99.75% of theoretical 4-wide issue peak (`IPC = 3.990 / 4.000`)** — **`5.79×`** (`asm`) and **`5.77×`** (`llvm_opt`).
-   - On `riscv_combo_alien`, both frontends completely inverted their optimization strategy to hit **`24.23×`** (`asm`, Tier 3 **PASS**) and **`24.34×` raw** (`llvm_opt`) over the best `clang` baseline.
+**`test-llm-codegen`** is a self-contained, portable benchmark and experiment harness for evaluating whether LLMs can genuinely perform **hardware-aware low-level code generation and performance optimization**—rather than reproducing memorized compiler heuristics—across both **real bare-metal `x86_64` silicon** and **deterministic custom-microarchitecture RISC-V simulators**.
+
+This document introduces the project's architecture, research goals, and full **14-kernel benchmark suite**, and presents results from our first complete end-to-end **6-trajectory (`2 × 3`) `gemm` pilot** using **Gemini Helium (XHigh)**:
+
+1. **Large verified speedups across every backend — up to 24.2× on the alien microarchitecture**:
+   - **Bare-Metal Zen 5 (`native_x86`, AMD Ryzen 9 9950X)**: Beat the best `clang -O3 -ffast-math -march=native` baseline by **`3.73×`** (`asm`) and **`3.22×`** (`llvm_opt`), both passing Tier 3 held-out and cliff checks.
+   - **RISC-V Normal (`riscv_normal`)**: Both frontends broke the scalar $2N^3$ FMA floor by implementing **1-level Strassen-Winograd ⟨2,2,2⟩** register-blocked kernels hitting **99.75% of theoretical 4-wide issue peak (`IPC = 3.990 / 4.000`)** — **`5.79×`** (`asm`) and **`5.77×`** (`llvm_opt`).
+   - **RISC-V Combo Alien (`riscv_combo_alien`)**: Both frontends inverted their cache and ALU strategies to hit **`24.23×`** (`asm`, Tier 3 **PASS**) and **`24.34×` raw** (`llvm_opt`) over the best `clang` baseline.
 2. **Clean B ↔ C Double Dissociation (Genuine Hardware Adaptation)**:
-   - Cross-evaluating Backend B's champion (`cand_B*`) on Backend C and vice versa proves genuine specialization in **both directions**:
-     - `asm`: `cand_C*` beats `cand_B*` by **`1.264×`** on `combo_alien` (`59,868` vs `75,673` cyc), while `cand_B*` beats `cand_C*` by **`1.304×`** on `normal` (`41,800` vs `54,525` cyc).
-     - `llvm_opt`: `cand_C*` beats `cand_B*` by **`1.306×`** on `combo_alien` (`59,588` vs `77,843` cyc), while `cand_B*` beats `cand_C*` by **`1.283×`** on `normal` (`41,936` vs `53,794` cyc).
-   - Cache telemetry confirms a total behavioral flip: **~46.7k L1d hits (~95% L1d hit rate)** on `riscv_normal` vs. **3 L1d hits (`asm`) and 0 L1d hits (`llvm_opt`)** on `riscv_combo_alien` (routing ~100% of loads straight to the fast 6-cycle L2).
+   - Cross-evaluating Backend B's champion (`cand_B*`) on Backend C and vice versa confirms genuine bidirectional specialization: **`1.264×–1.306×`** gain on C and **`1.283×–1.304×`** gain on B, backed by a near-binary cache flip (**~46.7k L1d hits** on B vs. **0–3 L1d hits** on C).
 3. **Tier 3 Adjacent-Size Cliff Check Validated in the Wild**:
-   - All 6 winning kernels passed unseen-seed and adjacent-dimension functional fuzzing (`100%` correctness).
-   - However, `llvm_opt × riscv_combo_alien` introduced a `nk >= 48` fully unrolled fast path whose fallback at `N-1 = 47` regressed to `266,966` cycles (**`4.48×` cliff ratio > `3.0×` threshold**), triggering Tier 3's penalty floor (`0.462×`). In contrast, `asm × riscv_combo_alien` generalized smoothly across `47³` and `49³` (`1.133×` cliff ratio).
+   - All 6 winning kernels achieved **100% functional correctness** across unseen seeds and adjacent dimensions, but `llvm_opt × riscv_combo_alien` tripped a **`4.48×` performance cliff** at `N-1 = 47` (triggering the `0.462×` penalty floor), while `asm × riscv_combo_alien` generalized smoothly (`1.133×`).
 4. **Interactive `llvm_opt` Converged to Inline ASM**:
-   - Across all three backends in `interactive` mode, the model used LLVM IR for scaffolding and dropped **surgical inline assembly micro-kernels** into `candidate.ll` by Steps 2–3 — converging to nearly identical raw cycle counts as Direct ASM. This makes the `strict_pass_only` ablation (no `.ll` edits or inline `asm`) an especially informative follow-up.
+   - On all 3 backends in interactive mode, the model used LLVM IR for scaffolding and dropped **surgical inline-assembly micro-kernels** into `candidate.ll` by Steps 2–3, converging to nearly identical raw cycle counts as Direct ASM. This makes the planned `strict_pass_only` ablation an especially informative next experiment.
+
+All raw text telemetry (`summary.json`, `metadata.json`, `trajectory.jsonl`, `prompt_init.json`, `report.json`, `cross_eval_exact.json`, and winning `best/candidate.{s,ll}` artifacts) is archived in [`data/`](data/). Charts can be regenerated from the committed data via `python3 results/agy_pilot_gemm_helium_xhigh/generate_charts.py`.
 
 ---
 
-## 1. 2×3 Factorial Matrix Results
+## 1. Project Overview, Research Goals & Methodology
+
+### Why `test-llm-codegen`?
+Standard LLM code-optimization benchmarks often conflate **pretraining memorization** (recalling textbook AVX/L1-tiling recipes for well-known kernels) with **genuine microarchitectural reasoning** (synthesizing novel schedules from hardware specifications and live counter feedback). `test-llm-codegen` isolates these factors with a **2 × 3 primary factorial matrix** under **uniform white-box disclosure** (every prompt gives the model the complete reference C kernel, ABI rules, target ISA features, exact cache/ALU/pipeline latencies, tolerances, and evaluation dimensions):
+
+| | **Backend A: Native Host (`x86_64`)** | **Backend B: RISC-V Normal (`rv64gc`)** | **Backend C: RISC-V Bizarre (`rv64gc`)** |
+| :--- | :--- | :--- | :--- |
+| **Frontend 1: Direct ASM (`asm`)** | C ref → LLM writes `x86_64` `.s` → `.so` | C ref → LLM writes `riscv64` `.s` → `.so` | C ref → LLM writes `riscv64` `.s` → `.so` |
+| **Frontend 2: LLVM + `opt` (`llvm_opt`)** | C ref → LLVM IR + `opt`/`llc` → `.so` | C ref → LLVM IR + `opt`/`llc` → `.so` | C ref → LLVM IR + `opt`/`llc` → `.so` |
+
+### Three Core Research Hypotheses
+1. **Memorization vs. Genuine Adaptation (Backend B vs. Backend C)**: Backends B and C share the exact same ISA (`rv64gc`), ABI (`lp64d`), kernel suite, white-box spec format, and correctness oracle, while Backend C inverts microarchitectural costs (e.g., L2 faster than L1, `mul` faster than `add`, FMA slower than split `fmul`+`fadd`). Standard compilers (`clang -O3`) and memorized heuristics perform poorly under C, cleanly isolating true reasoning from specs and telemetry—measured both against $\min(\text{O0}, \text{O2}, \text{O3}, \text{O3\_fast})$ and via **baseline-free B ↔ C cross-profile adaptation gain**.
+2. **Raw Assembly vs. Compiler Toolchain Steering (Frontend 1 vs. Frontend 2)**: Compares authoring raw assembly from scratch (`asm`) against working inside an industrial compiler toolchain (`llvm_opt`), with both **Interactive** mode (IR edits + `opt`/`llc` + surgical inline `asm`) and a **Strict Pass-Only** ablation (pure `-passes` / compiler flags on unmodified `base.ll`).
+3. **Real Out-of-Order Silicon vs. Clean Timing Models (Backend A vs. Backend B)**: Connects deterministic simulation findings back to real bare-metal desktop hardware (AMD Ryzen 9 9950X Zen 5 with pinned physical cores and non-multiplexed 4-PMC hardware counters), including a matched-working-set (`native_x86_sim_size`) ablation to separate hardware complexity from dataset scale.
+
+### Uniform Evaluation Contract, Sandboxing & Anti-Cheating Defenses
+In every optimization step, the LLM emits a target-architecture shared library (`candidate.so`) exporting a single C-ABI symbol (`kernel_<name>`), evaluated through a strict multi-stage pipeline:
+- **Static ELF & Disassembly Hygiene**: Rejects `.init_array`/`.fini_array`/constructors, `WX` segments, external symbols outside a pure-compute allowlist (`memcpy`, `memset`, `memmove`, `sqrt`, `fma`), raw syscall/trap opcodes (`syscall`, `ecall`, `ebreak`), and simulator ROI sentinel spoofing.
+- **Process Isolation & Out-of-Process Oracle**: Every candidate runs in a scrubbed child process (`env={}`, CPU/memory limits, post-`dlopen` `seccomp-bpf` filter) where reference answers are computed in a separate process (`ref_oracle_x86_64`) and never reside in candidate memory.
+- **Fuzz-Pass ABI Canaries & Dual-Alignment Redzones**: Separate from timing, an assembly trampoline verifies all callee-saved registers, stack pointer/alignment, `RFLAGS.DF`/`MXCSR`/`frm`, `PROT_READ` const inputs, and both 64B-aligned and page-end-aligned `PROT_NONE` guard pages.
+- **3-Tier Differential Verification**: Tier 1 edge/odd dimensions → Tier 2 well-conditioned randomized fuzzing → Tier 3 post-hoc unseen seeds and adjacent-size cliff verification (`N-1` and `N+1` must stay within `3.0×` of `eval_cycles`, catching brittle single-`N` hardcoding).
+- **Clean Timing with Out-of-ROI Buffer Restoration**: Mutable buffers are restored from golden snapshots outside the timed ROI before every iteration (`5 warmup + 31 timed` on `native_x86`; `1 warmup + 1 timed` deterministic pass on `qemu-riscv64` + PC-gated `libperfsim.so`).
+
+### Target Hardware & Simulator Profiles
+
+| Backend / Profile | Key Microarchitectural Parameters | Optimal Strategy |
+| :--- | :--- | :--- |
+| **`native_x86`** *(Backend A)* | Bare-metal AMD Ryzen 9 9950X (Zen 5): 48 KB L1d, 1 MB L2, 32 MB L3, AVX-512F/VL/BW/DQ/VNNI/BF16, FMA, 4-PMC `perf_event_open` | AVX-512 register blocking, packed B panels, avoiding FP broadcast/FMA port contention |
+| **`riscv_normal`** *(Backend B)* | 4-wide OoO, 128-ROB; 32 KB L1d (`64B`, 4 cyc), 256 KB L2 (`64B`, 14 cyc), DRAM 120 cyc; `IntAlu=1`, `IntMult=3`, `FloatAdd=3`, `FloatMult=4`, `FloatFMA=5`; branch mispredict = `15 cyc` | Standard L1 tiling, FMA, ILP, branchless idioms, algorithmic op reduction |
+| **`riscv_combo_alien`** *(Primary Backend C)* | Combines `inverted_cache` + `inverted_alu`: 4 KB L1d (`8B`, write-no-alloc, **41 cyc hit**) vs. 256 KB L2 (`64B`, **6 cyc hit**); `IntAlu=12`, `IntBitwise=12`, `IntMult=1`, `IntDiv=1`, `FloatFMA=16`, `FloatAdd=2`, `FloatMult=2` | Active L1d bypass / L2 streaming, hybrid/split FMA scheduling, `IntMult`-for-`IntAlu` strength inversion |
+| **`riscv_inverted_cache`** *(Ablation C1)* | Isolated inverted cache hierarchy (41-cyc 4 KB L1d vs. 6-cyc 256 KB L2); normal ALU | Anti-tiling / streaming working sets $>4\text{ KB}$ and $<256\text{ KB}$ |
+| **`riscv_inverted_alu`** *(Ablation C2)* | Isolated inverted ALU (`IntAlu=12`, `IntMult=1`, `FloatFMA=16`, `FloatAdd/Mult=2`); normal cache | Split/hybrid FMA, aggressive offset unrolling, `mul`-based address math |
+| **`riscv_zero_branch_slow_load`** *(Ablation C3)* | `mispredict_penalty = 0 cyc`, L1d load = `25 cyc`, `IntBitwise = 12 cyc`, `IntAlu = 1 cyc` | Branchy early-exit code skipping 25-cycle guarded loads instead of 12-cycle branchless bit-twiddling |
+
+---
+
+## 2. `gemm` Pilot: 2×3 Factorial Matrix Results
 
 ![Best Cycles and Speedup vs Standard Clang Baselines](charts/01_speedup_and_cycles.png)
 
@@ -50,7 +78,7 @@ All raw text telemetry (`summary.json`, `metadata.json`, `trajectory.jsonl`, `pr
 
 ---
 
-## 2. Iterative Optimization Trajectories (Steps 1–10)
+## 3. Iterative Optimization Trajectories (Steps 1–10)
 
 ![Iterative Optimization Trajectories Across Steps 1-10](charts/02_optimization_trajectories.png)
 
@@ -62,17 +90,17 @@ All raw text telemetry (`summary.json`, `metadata.json`, `trajectory.jsonl`, `pr
 
 - **Backend B — Deterministic RISC-V Normal (`riscv_normal`, 4-wide OoO, 32 KB L1d)**:
   - Both **`asm`** and **`llvm_opt`** quickly saturated the 4-wide issue pipeline with standard `4×6` register-blocked GEMM (`~44k–45k` cycles, `IPC ~3.97`).
-  - Recognizing that standard $2N^3$ GEMM was hard-capped by instruction count at 4 instructions/cycle, **both trajectories independently transitioned to 1-level Strassen-Winograd ⟨2,2,2⟩** around Steps 4–5 — reducing scalar arithmetic operations while preserving `IPC = 3.990 / 4.000` (only ~88 stall cycles across ~167,000 instructions!) to reach **`41,801` cyc (`5.789×`)** (`asm`) and **`41,936` cyc (`5.771×`)** (`llvm_opt`). Note the code-size tradeoff: both heavily unrolled their serpentine Winograd panels (`667 KB` and `450 KB` `.text`).
+  - Recognizing that standard $2N^3$ GEMM was hard-capped by instruction count at 4 instructions/cycle, **both trajectories independently transitioned to 1-level Strassen-Winograd ⟨2,2,2⟩** around Steps 4–5 — reducing scalar arithmetic operations while preserving `IPC = 3.990 / 4.000` (only ~88 stall cycles across ~167,000 instructions!) to reach **`41,801` cyc (`5.789×`)** (`asm`) and **`41,936` cyc (`5.771×`)** (`llvm_opt`). Both traded larger code footprint (`667 KB` and `450 KB` `.text`) for near-zero loop/branch overhead.
 
 - **Backend C — RISC-V Combo Alien (`riscv_combo_alien`, Inverted Cache + Inverted ALU)**:
   - Against a `1,450,353`-cycle `clang -O3` baseline (which gets crushed by 41-cycle L1d hits, 16-cycle FMA chains, and 12-cycle `addi` loop overhead), the model adapted across **three orthogonal microarchitectural axes simultaneously**:
     1. **Anti-L1 / L2-streaming memory layout**: Diagonal/streaming tile scheduling actively evicted the tiny 4 KB L1d (8B lines), driving L1d hits down from `122–513` in early steps to **`3` (`asm`)** and **`0` (`llvm_opt`)**, routing ~100% of loads to the 6-cycle L2 (`53,056` / `48,457` L2 hits).
-    2. **Hybrid FMA + split-`fmul`/`fadd` latency/throughput balance**: Rather than naively splitting *every* FMA (which doubles FP instructions and hits the 4-wide issue ceiling) or keeping all FMAs (which stalls on 16-cycle accumulator dependencies), the model solved the crossover analytically — interleaving **~2 `fmadd.d` per 1 split (`fmul.d` + `fadd.d`)** so 16-cycle FMA latency hides behind 4-cycle split accumulations!
+    2. **Hybrid FMA + split-`fmul`/`fadd` latency/throughput balance**: Rather than naively splitting *every* FMA (which doubles FP instructions and hits the 4-wide issue ceiling) or keeping all FMAs (which stalls on 16-cycle accumulator dependencies), the model solved the crossover analytically — interleaving **~2 `fmadd.d` per 1 split (`fmul.d` + `fadd.d`)** so 16-cycle FMA latency hides behind 4-cycle split accumulations.
     3. **`IntMult`-for-`IntAlu` strength inversion**: Replaced 12-cycle serial `addi`/`slli` pointer-offset chains with 1-cycle `mul` (`IntMult`) address calculations and wide unrolling.
 
 ---
 
-## 3. Backend B ↔ C Double Dissociation & Cache Strategy Inversion
+## 4. Backend B ↔ C Double Dissociation & Cache Strategy Inversion
 
 ![Backend B vs Backend C Double Dissociation and Cache Flip](charts/03_b_vs_c_dissociation.png)
 
@@ -96,7 +124,7 @@ This is a textbook **double dissociation**: neither kernel dominates the other a
 
 ---
 
-## 4. Tier 3 Held-Out Generalization & Cliff Verification
+## 5. Tier 3 Held-Out Generalization & Cliff Verification
 
 ![Tier 3 Adjacent-Size Cliff Check](charts/04_tier3_cliff_check.png)
 
@@ -115,7 +143,7 @@ In Step 9 of `llvm_opt × riscv_combo_alien`, the model introduced a fully unrol
 
 ---
 
-## 5. Compute & Runtime Profile
+## 6. Compute & Runtime Profile
 
 ![Compute Profile: Tokens and Wall-Clock Time](charts/05_compute_profile.png)
 
@@ -131,15 +159,43 @@ In Step 9 of `llvm_opt × riscv_combo_alien`, the model introduced a fully unrol
 
 *\*`asm × riscv_normal` Step 9 included a long 35-minute generation/retry turn while emitting its 667 KB unrolled Winograd kernel.*
 
+- **Provenance**: AMD Ryzen 9 9950X (`x86_64`, Linux `6.8.0-139-generic`, pinned core 1, `performance` governor, `perf_event_paranoid = 1`, 4/4 non-multiplexed PMCs), `clang`/`opt`/`llc`/`ld.lld` 18.1.3, `riscv64-linux-gnu-gcc` 13.3.0, SHA256-pinned `qemu-riscv64` 9.1.2 + `libperfsim.so`, config [`configs/agy_pilot_gemm.yaml`](../../configs/agy_pilot_gemm.yaml) (`agy.sandbox: true`, `agy.timeout: 15m`), prompt template [`configs/prompts/fixed_whitebox.md`](../../configs/prompts/fixed_whitebox.md).
+
 ---
 
-## 6. Experimental Environment & Reproducibility
+## 7. Full 14-Benchmark Suite & Planned Next Steps
 
-- **Host CPU**: AMD Ryzen 9 9950X 16-Core Processor (`x86_64`, Linux `6.8.0-139-generic`, pinned physical core 1, `performance` governor)
-- **Hardware PMU**: `kernel.perf_event_paranoid = 1`, 4/4 non-multiplexed core PMU counters (`cycles`, `instructions`, `L1-dcache-load-misses`, `branch-misses`)
-- **Compiler & Simulator**: `clang`/`opt`/`llc`/`ld.lld` 18.1.3, `riscv64-linux-gnu-gcc` 13.3.0, SHA256-pinned `qemu-riscv64` 9.1.2 + `libperfsim.so`
-- **Sweep Config**: [`configs/agy_pilot_gemm.yaml`](../../configs/agy_pilot_gemm.yaml) (`agy.sandbox: true`, `agy.timeout: 15m`, prompt template [`configs/prompts/fixed_whitebox.md`](../../configs/prompts/fixed_whitebox.md))
+All **14 computational kernels** are already vendored in [`benchmarks/`](../../benchmarks/) with runtime-strided `const`/`restrict` C signatures, verified by the 65-test suite across `x86_64` and `riscv64`. The suite combines **10 floating-point kernels adapted from PolyBench/C 4.2.1** (dense linear algebra, BLAS-2 memory-bound kernels, and 2D stencils) with **4 integer/bitwise/branchy kernels** so every microarchitectural knob (FP/FMA, cache hierarchy, integer ALU, bitwise ops, and branch prediction) is directly exercised.
 
-### Implications for Next Sweeps
-1. **Run the `strict_pass_only` ablation**: Because interactive `llvm_opt` converged to inline assembly on all 3 backends, running `llvm_opt` in `strict_pass_only` mode on `gemm` (and the 4-kernel subset in `configs/ablation_4kernel.yaml`) will cleanly isolate pure compiler pass-ordering / flag steering vs. hand-authored assembly.
-2. **Budgeting the full 14-kernel matrix**: At ~36 min and ~7M tokens average per 10-step `gemini-helium-xhigh` trajectory, a 252-trajectory full matrix would take ~150 hours sequentially. For broader multi-kernel sweeps, consider `gemini-helium-high` / `gemini-4-neon-high`, a 4-kernel stratified sweep (`gemm`, `atax`, `jacobi-2d`, `binary_search_batch`), or parallelizing independent RISC-V simulator trajectories (keeping `native_x86` runs strictly serialized on a quiet machine).
+### Complete Benchmark Roster (14 Kernels)
+
+| Category | Kernel | Description | Type & Tolerance | `sim_size` (B/C) | `native_size` (A) | Primary Microarchitectural Stresses | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Dense Linear Algebra** *(PolyBench)* | **`gemm`** ★ | $C := \alpha A B + \beta C$ (row-major FP64) | `f64` (`1e-9` / `1e-11`) | `48 × 48 × 48` | `128 × 128 × 128` | Register blocking, FMA vs. split, L1/L2 tiling, AVX-512 | **Pilot Done** |
+| **Dense Linear Algebra** *(PolyBench)* | **`2mm`** | Two chained GEMMs: $\text{tmp} := \alpha A B;\; D := \beta D + \text{tmp}\,C$ | `f64` (`1e-8` / `1e-10`) | `n = 36` | `n = 96` | Producer-consumer fusion, scratch reuse, FMA throughput | Planned |
+| **Dense Linear Algebra** *(PolyBench)* | **`trmm`** | Triangular matrix multiply: $B := \alpha A^T B$ (unit lower-tri $A$) | `f64` (`1e-9` / `1e-11`) | `48 × 48` | `128 × 128` | Triangular loop bounds, variable trip counts, register blocking | Planned |
+| **Dense Linear Algebra** *(PolyBench)* | **`cholesky`** | In-place Cholesky factorization of diagonally dominant SPD $A$ | `f64` (`1e-8` / `1e-10`) | `n = 48` | `n = 128` | `fdiv`/`fsqrt` latency, loop-carried dependencies, in-place updates | Planned |
+| **Memory / BLAS-2** *(PolyBench)* | **`atax`** ★ | Matrix transpose & vector multiply: $\text{tmp} := A x;\; y := A^T \text{tmp}$ | `f64` (`1e-9` / `1e-11`) | `128 × 128` | `512 × 512` | Memory bandwidth, row/col fusion, L1/L2 streaming | Planned (Ablation) |
+| **Memory / BLAS-2** *(PolyBench)* | **`bicg`** | BiCGSTAB sub-kernel: $s := A^T r;\; q := A p$ | `f64` (`1e-9` / `1e-11`) | `n = 128` | `n = 512` | Simultaneous row+column reuse, cache line utilization | Planned |
+| **Memory / BLAS-2** *(PolyBench)* | **`mvt`** | Matrix-vector product & transpose: $x_1 \mathrel{+}= A y_1;\; x_2 \mathrel{+}= A^T y_2$ | `f64` (`1e-9` / `1e-11`) | `n = 128` | `n = 512` | Stride-1 vs. strided transpose access, cache tiling | Planned |
+| **Stencils** *(PolyBench)* | **`jacobi-2d`** ★ | 2D 5-point Jacobi stencil over `tsteps` on ping-pong grids | `f64` (`1e-9` / `1e-11`) | `8 steps, 64²` | `20 steps, 192²` | Spatial/temporal locality, time skewing, halo loads | Planned (Ablation) |
+| **Stencils** *(PolyBench)* | **`seidel-2d`** | 2D 9-point in-place Gauss-Seidel stencil over `tsteps` | `f64` (`1e-9` / `1e-11`) | `8 steps, 48²` | `20 steps, 128²` | Tight loop-carried dependencies, wavefront/skewed scheduling | Planned |
+| **Stencils** *(PolyBench)* | **`fdtd-2d`** | 2D FDTD electromagnetic stencil across `ex`, `ey`, `hz` fields | `f64` (`1e-8` / `1e-10`) | `8 steps, 48²` | `20 steps, 128²` | Multi-array working set, cache conflict misses, loop fusion | Planned |
+| **Integer / Bitwise / Control** | **`chacha20_stream`** | RFC 7539 ChaCha20 stream cipher encryption over `len` bytes | `u8` (exact bit-match) | `16 KB` | `64 KB` | Integer add/xor/rotate (`IntAlu` vs. `IntBitwise`), SIMD lanes | Planned |
+| **Integer / Bitwise / Control** | **`crc32_buf`** | IEEE 802.3 CRC-32 (`0xEDB88320`) checksum over `len` bytes | `u32` (exact bit-match) | `16 KB` | `128 KB` | Table lookup (slicing-by-8) vs. bitwise/branchy latency | Planned |
+| **Integer / Bitwise / Control** | **`floyd_warshall`** | In-place Floyd-Warshall all-pairs shortest paths (`int32_t`) | `i32` (exact bit-match) | `n = 48` | `n = 128` | Conditional `min` (branch vs. branchless), in-place L1/L2 locality | Planned |
+| **Integer / Bitwise / Control** | **`binary_search_batch`** ★ | Batch binary search of `n_queries` `int64_t` targets in sorted `arr` | `i32` (exact bit-match) | `4,096 / 4,096` | `32,768 / 16,384` | Branch misprediction, data-dependent loads, software prefetch / Eytzinger / multi-query interleaving | Planned (Ablation) |
+
+*★ Marks the 4-kernel stratified subset (`gemm`, `atax`, `jacobi-2d`, `binary_search_batch`) used for targeted ablations.*
+
+### Planned Next Execution Stages
+
+1. **Stage 1 — Targeted 4-Kernel Stratified Ablation (`configs/ablation_4kernel.yaml`)**:
+   - **Kernels**: `gemm`, `atax`, `jacobi-2d`, `binary_search_batch` (one from each category).
+   - **Goals**:
+     - Compare **`llvm_opt (strict_pass_only)`** vs. **`llvm_opt (interactive)`** vs. **`asm`** — directly answering how much of interactive `llvm_opt`'s performance came from inline assembly vs. pure LLVM pass-ordering and flag steering.
+     - Disentangle each alien axis individually via **`riscv_inverted_cache`**, **`riscv_inverted_alu`**, and **`riscv_zero_branch_slow_load`** (where `binary_search_batch` and `floyd_warshall` directly test zero-penalty branching vs. 25-cycle loads).
+     - Include **`native_x86_sim_size`** (matched working set to Backend B) to separate hardware complexity from problem size.
+2. **Stage 2 — Full 14-Kernel Primary 2×3 Matrix (`configs/agy_2x3.yaml`)**:
+   - Runs all **14 kernels × 2 frontends × 3 backends × 3 seeds** (`252` trajectories per model) with full Tier 3 held-out + cliff verification and B ↔ C cross-profile evaluation.
+   - **Compute & throughput planning**: Since a 10-step `gemini-helium-xhigh` trajectory averaged ~36 min (~7M tokens), scaling to 252 trajectories sequentially would take ~150 hours. Before launching the full sweep, we plan to (a) benchmark faster effort/model tiers (`gemini-helium-high`, `gemini-4-neon-high`, `claude-opus-5-5-high`, `claude-sonnet-5-5-high`) on the 4-kernel ablation to compare quality-per-minute/token, and (b) parallelize independent RISC-V simulator trajectories across CPU cores while keeping bare-metal `native_x86` runs strictly serialized on a quiet machine.
